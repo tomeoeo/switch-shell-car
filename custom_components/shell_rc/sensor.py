@@ -150,6 +150,8 @@ class TrikiStateSensor(TrikiEntity, SensorEntity):
             "in_session": self.car.triki_in_session,
             "firmware": self.triki.firmware,
             "rssi": self.triki.rssi,
+            "last_seen": self.triki.last_seen,
+            "last_wake": self.triki.last_wake,
         }
 
 

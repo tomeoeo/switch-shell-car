@@ -99,6 +99,8 @@ class TrikiLink:
         self.battery: int | None = None
         self.battery_checked: datetime | None = None
         self.firmware: str | None = None
+        self.last_seen: datetime | None = None  # last advertisement heard
+        self.last_wake: datetime | None = None  # last button wake-up noticed
         self.detector: ImpactDetector | None = None
         self.last_error: str | None = None
         self.reconnects = 0
@@ -159,6 +161,7 @@ class TrikiLink:
         if self._last_heard is None or heard > self._last_heard:
             self._last_heard = heard
             self.rssi = info.rssi
+            self.last_seen = dt_util.utcnow() - timedelta(seconds=mono - heard)
 
     @callback
     def _poll(self, _now: datetime | None = None) -> None:
@@ -175,6 +178,7 @@ class TrikiLink:
         elif self.state == STATE_ASLEEP and age <= FRESH_S:
             self.state = STATE_AWAKE
             self._awake_since = time.monotonic()
+            self.last_wake = dt_util.utcnow()
             woke = True
         elif (
             self.state == STATE_AWAKE
@@ -186,7 +190,7 @@ class TrikiLink:
             _LOGGER.debug("%s: %s -> %s (advert age %.1f s)", self.name, before, self.state, age)
             self._on_change()
         if woke:
-            _LOGGER.info("%s: woken up (button)", self.name)
+            _LOGGER.info("%s: woken up (button), rssi %s", self.name, self.rssi)
             self._on_wake()
 
     def awake_now(self) -> bool:

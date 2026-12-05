@@ -37,8 +37,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ShellRcConfigEntry) -> b
     )
     await car.async_start()
     entry.runtime_data = car
-    # The Triki device points at the car device (via_device): create the car first.
-    dr.async_get(hass).async_get_or_create(
+    # The Triki cap is its own device, linked to the car by id (via_device_id;
+    # the via_device identifier tuple is deprecated in newer cores).
+    registry = dr.async_get(hass)
+    car_device = registry.async_get_or_create(
         config_entry_id=entry.entry_id,
         identifiers={(DOMAIN, car.address)},
         connections={(dr.CONNECTION_BLUETOOTH, car.address)},
@@ -46,6 +48,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ShellRcConfigEntry) -> b
         manufacturer="Shell / BrandBase",
         model="QCAR (Marvel 2026)",
     )
+    if car.triki is not None:
+        triki_device = registry.async_get_or_create(
+            config_entry_id=entry.entry_id,
+            identifiers={(DOMAIN, car.triki.address)},
+            connections={(dr.CONNECTION_BLUETOOTH, car.triki.address)},
+            name=car.triki.name,
+            manufacturer="Żabka",
+            model="Triki",
+        )
+        if triki_device.via_device_id != car_device.id:
+            registry.async_update_device(triki_device.id, via_device_id=car_device.id)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True

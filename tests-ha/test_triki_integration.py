@@ -274,6 +274,8 @@ async def test_button_setting_off(hass: HomeAssistant, mock_bluetooth) -> None:
     assert not car.cat_active
     assert _state(hass, "event", "triki_button").attributes["event_type"] == "wake"
     assert _state(hass, "binary_sensor", "triki_awake").state == "on"
+    attrs = _state(hass, "sensor", "triki_state").attributes
+    assert attrs["last_wake"] is not None and attrs["last_seen"] is not None
 
 
 async def test_wake_detection_timing(hass: HomeAssistant, mock_bluetooth) -> None:
@@ -320,3 +322,14 @@ async def test_options_list_triki_caps(hass: HomeAssistant, mock_bluetooth) -> N
             result["flow_id"], {"battery_interval": 30, CONF_TRIKI: TRIKI}
         )
     assert entry.options[CONF_TRIKI] == TRIKI
+
+
+async def test_triki_device_linked_to_car(hass: HomeAssistant, mock_bluetooth) -> None:
+    from homeassistant.helpers import device_registry as dr
+
+    await _setup(hass, FakeClient(), FakeTriki(), Adverts())
+    registry = dr.async_get(hass)
+    car_dev = registry.async_get_device(identifiers={(DOMAIN, ADDRESS)})
+    triki_dev = registry.async_get_device(identifiers={(DOMAIN, TRIKI)})
+    assert triki_dev.via_device_id == car_dev.id
+    assert triki_dev.model == "Triki"

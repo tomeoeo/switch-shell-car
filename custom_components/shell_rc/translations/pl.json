@@ -61,6 +61,26 @@
           "awake": "Czuwa",
           "connected": "Łączenie",
           "streaming": "Mierzy"
+        },
+        "state_attributes": {
+          "last_error": {
+            "name": "Ostatni błąd"
+          },
+          "in_session": {
+            "name": "W sesji"
+          },
+          "firmware": {
+            "name": "Firmware"
+          },
+          "rssi": {
+            "name": "Sygnał (RSSI)"
+          },
+          "last_seen": {
+            "name": "Ostatnio słyszany"
+          },
+          "last_wake": {
+            "name": "Ostatnie wybudzenie"
+          }
         }
       },
       "triki_battery": {

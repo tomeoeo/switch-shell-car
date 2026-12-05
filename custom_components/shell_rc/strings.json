@@ -61,6 +61,26 @@
           "awake": "Awake",
           "connected": "Connecting",
           "streaming": "Measuring"
+        },
+        "state_attributes": {
+          "last_error": {
+            "name": "Last error"
+          },
+          "in_session": {
+            "name": "In session"
+          },
+          "firmware": {
+            "name": "Firmware"
+          },
+          "rssi": {
+            "name": "Signal (RSSI)"
+          },
+          "last_seen": {
+            "name": "Last heard"
+          },
+          "last_wake": {
+            "name": "Last wake-up"
+          }
         }
       },
       "triki_battery": {

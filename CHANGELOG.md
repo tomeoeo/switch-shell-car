@@ -11,6 +11,8 @@ Home Assistant only; the Switch app is unchanged (still 1.1.0).
   when the car tips over, and the cap's battery is measured after each session.
 - Triki entities: awake, state, battery, button and impact events, wall hits, strongest
   hit, peaks above 2 g, and settings for the button, the escape and the threshold.
+  The state shows the signal, when the cap was last heard and the last wake-up, to check
+  range and the cell when the button seems dead.
 
 ### Polski
 - Opcjonalny kapsel Żabka Triki na aucie ([opis](docs/home-assistant.pl.md#triki-na-aucie-opcjonalnie)):
@@ -19,6 +21,8 @@ Home Assistant only; the Switch app is unchanged (still 1.1.0).
   gdy auto się przewróci, a bateria kapsla jest mierzona po każdej sesji.
 - Encje Triki: czuwa, stan, bateria, zdarzenia przycisku i uderzeń, zderzenia,
   najmocniejsze zderzenie, szczyty powyżej 2 g oraz ustawienia przycisku, ucieczki i progu.
+  Stan pokazuje sygnał, kiedy kapsel był ostatnio słyszany i ostatnie wybudzenie, żeby
+  sprawdzić zasięg i ogniwo, gdy przycisk nie działa.
 
 ## 1.1.1 — 2026-11-25
 

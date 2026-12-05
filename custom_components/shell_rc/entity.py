@@ -49,7 +49,6 @@ class TrikiEntity(Entity):
             manufacturer="Żabka",
             model="Triki",
             sw_version=car.triki.firmware,
-            via_device=(DOMAIN, car.address),
         )
 
     async def async_added_to_hass(self) -> None:

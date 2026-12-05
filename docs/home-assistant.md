@@ -74,7 +74,7 @@ integration: it would keep it connected.
 | entity (on the "Triki" device) | what it does |
 |---|---|
 | Awake | the cap advertises or is connected (it sleeps ~3 min after a press or a session) |
-| State | asleep / awake / connecting / measuring (`last_error`, `in_session` attributes) |
+| State | asleep / awake / connecting / measuring (attributes: last error, signal RSSI, last heard, last wake-up) |
 | Battery (%) | at rest after each session; replace the cell below ~30% (a weak cell can freeze the cap) |
 | Button (event) | `wake` (a press woke it), `press` (during cat mode) |
 | Impact (event) | `wall` (`force_g`, `vector`), `tipped`, `upright` |
@@ -87,6 +87,17 @@ integration: it would keep it connected.
 Limits (firmware 3.2.1-A): only the button wakes the cap, motion doesn't; for ~3 min after
 a press or a session it keeps advertising, so a second press in that time is not seen. If
 the cap is asleep or doesn't answer, cat mode runs as before, without hit detection.
+
+The button does nothing? Check in order:
+
+1. **Awake** must be off before the press. Right after setup (you pressed the cap so it
+   showed up in the list) and after every session, wait ~3 min until it turns off.
+2. After a press, the **Last wake-up** attribute of *State* should show that moment. If it
+   doesn't, HA can't hear the cap: **Signal (RSSI)** weaker than about -90 dBm or **Last
+   heard** many minutes ago means it is too far from the Bluetooth adapter or proxy (an
+   ESPHome proxy closer helps) or the cell is weak (a CR2032 below ~2.8 V).
+3. Woken up, but the car doesn't move: see the car's *State* (is the car on and in range?)
+   and whether the cap is also in the Żabka Triki integration.
 Measurements and design: [triki-wyniki.md](research/triki-wyniki.md),
 [triki-integracja.md](research/triki-integracja.md) (Polish).
 

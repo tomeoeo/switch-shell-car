@@ -73,7 +73,7 @@ Nie dodawaj tego samego kapsla do integracji
 | encja (urządzenie „Triki”) | co robi |
 |---|---|
 | Czuwa | kapsel się ogłasza albo jest połączony (śpi ~3 min po naciśnięciu albo sesji) |
-| Stan | śpi / czuwa / łączenie / mierzy (atrybuty `last_error`, `in_session`) |
+| Stan | śpi / czuwa / łączenie / mierzy (atrybuty: ostatni błąd, sygnał RSSI, ostatnio słyszany, ostatnie wybudzenie) |
 | Bateria (%) | w spoczynku po każdej sesji; wymień ogniwo poniżej ~30% (słabe potrafi zawiesić kapsel) |
 | Przycisk (zdarzenie) | `wake` (naciśnięcie obudziło kapsel), `press` (w trakcie trybu kot) |
 | Uderzenie (zdarzenie) | `wall` (`force_g`, `vector`), `tipped`, `upright` |
@@ -86,6 +86,17 @@ Nie dodawaj tego samego kapsla do integracji
 Ograniczenia (firmware 3.2.1-A): budzi tylko przycisk, ruch nie; przez ~3 min po
 naciśnięciu albo sesji kapsel się ogłasza, więc drugiego naciśnięcia w tym czasie nie widać.
 Gdy kapsel śpi albo nie odpowiada, tryb kot jeździ jak dawniej, bez wykrywania zderzeń.
+
+Przycisk nic nie robi? Sprawdź po kolei:
+
+1. **Czuwa** musi być wyłączone przed naciśnięciem. Zaraz po ustawieniu (kapsel naciśnięty,
+   żeby pojawił się na liście) i po każdej sesji odczekaj ~3 min, aż zgaśnie.
+2. Po naciśnięciu atrybut **Ostatnie wybudzenie** w *Stan* powinien pokazać tę chwilę.
+   Jeśli nie, HA nie słyszy kapsla: **Sygnał (RSSI)** słabszy niż ok. -90 dBm albo
+   **Ostatnio słyszany** sprzed wielu minut znaczy za daleko od adaptera albo proxy
+   Bluetooth (pomaga proxy ESPHome bliżej) albo słabe ogniwo (CR2032 poniżej ~2,8 V).
+3. Wybudzenie jest, a auto nie rusza: zobacz *Stan* auta (auto włączone i w zasięgu?)
+   i czy ten kapsel nie jest też w integracji Żabka Triki.
 Pomiary i projekt: [triki-wyniki.md](research/triki-wyniki.md),
 [triki-integracja.md](research/triki-integracja.md).
 
