@@ -78,13 +78,74 @@ Jeśli wynik czegoś nie rozstrzyga, powtórzyć z innym czasem (`--seconds`, `-
 - Commity jako `tomeoeo <262319540+tomeoeo@users.noreply.github.com>`, na gałąź
   `claude/new-session-4d30g4` (nie na `main`).
 
-## Szkic rozwiązania (po pomiarach)
+## Plan trybu kot z Triki (po pomiarach)
 
-- HA: Triki jako opcjonalny drugi adres w integracji `shell_rc`. Sesja kota łączy się z autem
-  i z Triki, wysyła START, na końcu STOP i rozłącza oba.
-- Autopilot (`core/` i `protocol.py`): zdarzenie „zderzenie” (skok |a| przy wysterowanym
-  silniku albo nagłe wyhamowanie) → cofnij i skręć; „utknięcie” → to samo; „podniesione”
-  (swobodny spadek / zmiana grawitacji) → stop.
-- Przycisk: jeśli budzi ogłoszenie → encja zdarzenia w HA do automatyzacji (np. start kota).
-  Jeśli nie → przycisk działa tylko w trakcie sesji (stop / zmiana trybu).
-- Switch: nie wiadomo, czy libnx utrzyma dwa połączenia GATT naraz – osobny test później.
+Pomiary: [triki-wyniki.md](triki-wyniki.md). Najważniejsze dla planu: Triki czuwa ~180 s po
+przycisku albo rozłączeniu, ruch go nie budzi ani nie podtrzymuje, strumień trzyma
+połączenie, przy 208 Hz zderzenie to 7,5–17,8 g w poziomie, a ostra jazda ≤2,9 g.
+
+**Przed implementacją:** wjazdy w ścianę przy mocy trybu kot (40–60%), 208 Hz, ~5 min
+w ruchu, z liczeniem wjazdów i kierunku (przodem, bokiem, tyłem). Jeśli auto dostanie
+piankowy zderzak, mierzyć już z nim. Od wyniku zależy próg (dziś 4–5 g w poziomie).
+
+### Start i budzenie
+
+- HA nie obudzi Triki (śpiący się nie ogłasza, ruch go nie budzi). **Budzi tylko przycisk.**
+- Przycisk jako wyzwalacz: pojawienie się ogłoszeń Triki po ciszy → encja zdarzenia w HA
+  → automatyzacja włącza tryb kot. Okno na start sesji: ~3 min od kliknięcia.
+- W ciągu ~3 min po poprzednim kliknięciu albo po sesji Triki jeszcze się ogłasza, więc
+  kolejnego kliknięcia wtedy nie widać.
+
+### Z Triki i bez Triki
+
+- Triki jako opcjonalny drugi adres w integracji `shell_rc`.
+- **Na starcie sesji HA sprawdza, czy Triki ogłosił się w ostatnich kilku sekundach.**
+  Jeśli tak: łączy się z autem i z Triki, START 208 Hz, na końcu STOP i rozłącza oba.
+- **Bez Triki** (nie ogłasza się albo połączenie zerwie się w trakcie) kot jeździ jak dziś
+  (`core/autopilot.c`: losowe odcinki 20–60%, przerwy, zrywy). Nic się nie psuje, tylko nie
+  ma wykrywania zderzeń.
+- **Z Triki** losowe odcinki zostają, ale dochodzi reakcja:
+  - uderzenie powyżej progu **w poziomie** (√(ax² + ay²), nigdy moduł z 3 osi: podskoki
+    i progi dają do 6,5 g w pionie) → cofnięcie i skręt od ściany;
+  - kierunek siły (znak i proporcja ax/ay) mówi, w którą stronę uciekać;
+  - **kolejne uderzenie w podobnym kierunku z podobną siłą = poprzedni skręt był za słaby**
+    → następny mocniejszy (dłuższy skręt, większa zmiana kierunku), po udanym odjeździe
+    powrót do zwykłego. Przy 40–60% mocy auto skręca słabiej, więc eskalacja będzie częsta.
+- Przycisk w trakcie sesji (bajt 1 ramki = `01`): stop albo zmiana trybu.
+
+### Zapisywanie wzorców dla trybu bez Triki
+
+Każda sesja z Triki zapisuje odcinki: kierunek, moc, czas od startu odcinka, czy skończył się
+uderzeniem (siła, kierunek), czy auto utknęło. Po kilku sesjach wiadomo dla danego mieszkania:
+
+- po ilu sekundach jazdy prosto przy danej mocy auto zwykle trafia w ścianę → tryb bez
+  Triki skraca proste odcinki poniżej tego czasu;
+- jak często auto się blokuje (silnik pracuje, przyspieszenia i obrotu brak) → tryb bez
+  Triki co jakiś czas cofa „na wszelki wypadek”;
+- jak mocny musi być skręt przy 40–60% mocy, żeby po uderzeniu naprawdę zmienić kierunek.
+
+To statystyka, nie mapa. Tryb bez Triki dalej nie wie, kiedy uderzył, ale jest lepiej
+dobrany do mieszkania.
+
+### Staty i dodatki
+
+Pewne (wprost z IMU):
+- **staty sesji:** liczba zderzeń, najmocniejsze (g), najszybszy obrót (°/s), czas jazdy
+  i postoju, liczba „ataków” kota;
+- **kot zaatakował:** uderzenie, gdy auto stoi (silnik wyłączony), to łapa, nie ściana →
+  auto ucieka w przeciwną stronę od uderzenia;
+- **podniesione albo przewrócone:** grawitacja przestaje wskazywać w dół albo |a| ≈ 0
+  (swobodny spadek) → natychmiast stop silnika.
+
+Przybliżone:
+- **prędkość:** przejazd po znanym odcinku do ściany. Ruszenie i uderzenie to wyraźne skoki
+  w danych, czas jest dokładny, prędkość = dystans / czas. Raz zmierzyć dla 40/50/60% mocy
+  i trzymać tabelę. Całkowanie przyspieszenia tylko na krótkich odcinkach, z zerowaniem
+  na postojach.
+- **szkic trasy:** kierunek z żyroskopu (dobry przez kilkadziesiąt sekund) i odległość
+  z mocy i czasu → trasa z kropkami w miejscach uderzeń, rozjeżdża się po ~minucie.
+  Ciekawostka, nie mapa (prawdziwa mapa wymaga czujnika odległości).
+
+### Switch
+
+Nie wiadomo, czy libnx utrzyma dwa połączenia GATT naraz – osobny test później.
