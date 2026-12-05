@@ -103,7 +103,7 @@ Triki leżał płasko (Z pionowo).
 | sama jazda autem, bez uderzeń (60 s) | **≤2,6 g** (tylko 3 ramki > 2 g, 0 > 3 g) | ≤3,6 g | | ostre ruszanie, hamowanie, skręty |
 | **208 Hz:** wjazdy autem w ścianę (7 wjazdów + kilka otarć) | **7 skoków 7,5–17,8 g** | do 11 g | 3–14 ramek > 2 g (14–67 ms) | kolejno 7,5 / 15,1 / 14,4 / 17,8 / 14,9 / 11,8 / 13,9 g |
 | **208 Hz:** jazda między wjazdami | **≤1,6 g**, jeden skok 2,2 g | ≤2,6 g | | skok 2,2 g z 4,3 g w pionie: podskok albo otarcie |
-| **208 Hz:** sama jazda, bez uderzeń (90 s) | **≤2,9 g** (10 ramek > 2 g, 0 > 3 g) | do 5,5 g | | ostre ruszanie, hamowanie, skręty; szczyt 2,9 g razem z 6,5 g w pionie (podskok) |
+| **208 Hz:** sama jazda, bez uderzeń (90 s) | **≤2,9 g** (10 ramek > 2 g, 0 > 3 g) | do 5,5 g | | ostre ruszanie, hamowanie, skręty; szczyt 2,9 g razem z 6,5 g w pionie (przejazd przez próg) |
 
 Wnioski do wykrywania zderzeń:
 - **Liczyć tylko poziom (XY).** Moduł a z trzech osi myli: sama jazda dała do 5,0 g przez
@@ -140,12 +140,20 @@ Wnioski do wykrywania zderzeń:
 - **Bez zabawy Triki śpi sam** ~180 s po przycisku albo rozłączeniu. HA nie musi niczego
   robić, żeby go uśpić.
 - **Bateria:** sesja może czytać `2a19` przy połączeniu (jest też notify).
+- **Skręt po zderzeniu ma rosnąć.** Każde zderzenie daje kierunek (znak i proporcja ax/ay)
+  i siłę. Kolejne uderzenie w podobnym kierunku z podobną siłą znaczy, że poprzedni skręt
+  był za słaby: następny wykonać mocniej (dłuższy skręt albo większa zmiana kierunku),
+  a po udanym odjeździe wrócić do zwykłego. Tryb kot jeździ na 40–60% mocy silnika,
+  więc skręca słabiej niż przy 100% i ta eskalacja będzie potrzebna częściej.
 
 ## Do sprawdzenia
 
 - Strumień dłuższy niż 4 min (sprawdzone 240 s) i strumień w ruchu dłużej niż 90 s.
-- Prędkość auta przy wjazdach nie była mierzona. Kolejność od wolnych do szybkich
-  jest z relacji, nie z logu.
+- **Wjazdy w ścianę przy mocy trybu kot (40–60%).** Wszystkie pomiary zderzeń były przy
+  ręcznej jeździe, prędkości nie mierzyliśmy. Przy 40–60% skoki będą słabsze. Trzeba
+  sprawdzić, czy wolne wjazdy nadal przekraczają próg 4–5 g (przy 104 Hz wolne wjazdy dały
+  4,7–6,1 g, więc zapas może się skończyć).
+- Kierunek siły przy wjazdach przodem, bokiem i tyłem (do rozróżniania, w którą stronę uciekać).
 - `triki_probe.py` wypisuje na bieżąco tylko nowy rekord „impact peak”, słabsze uderzenia
   są tylko w logu. Przy pierwszym ogłoszeniu wypisuje też fałszywe „advert content changed”
   (scan response bez UUID).
