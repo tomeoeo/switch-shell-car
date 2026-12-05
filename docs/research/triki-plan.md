@@ -149,3 +149,5 @@ Przybliżone:
 ### Switch
 
 Nie wiadomo, czy libnx utrzyma dwa połączenia GATT naraz – osobny test później.
+
+Projekt integracji (po pomiarach): [triki-integracja.md](triki-integracja.md).
