@@ -7,7 +7,8 @@ i STOP (`20 00 00 00 00 00 00`). Plan i pytania: [triki-plan.md](triki-plan.md).
 
 Przebiegi: 4× `adv` (240 s, 360 s, 150 s, 480 s), 2× `session` na stole (przycisk + stuknięcia
 dołem; uderzenia bokiem), `idle`, 2× `session` z Triki przyklejonym płasko do auta
-(wjazdy w ścianę; sama jazda bez uderzeń), `session` 240 s bez ruchu (długi strumień).
+(wjazdy w ścianę; sama jazda bez uderzeń), `session` 240 s bez ruchu (długi strumień),
+`session` przy 208 Hz z wjazdami w ścianę.
 
 ## Ogłoszenie
 
@@ -68,12 +69,15 @@ Ze strumieniem połączenie trzyma się: **240 s** bez przerwy (Triki nieruszany
 równe ~2400 powiadomień na każde 30 s, także po 180 s). W czasie strumienia Triki
 nie zrywa łącza.
 
-**7. Siła uderzeń.** Szczegóły niżej. W skrócie: zderzenie ze ścianą to **1–6 ramek
-(≤60 ms), 2–13 g w poziomie**, a zwykła jazda to **≤2,6 g w poziomie**.
+**7. Siła uderzeń.** Szczegóły niżej. W skrócie: przy 208 Hz zderzenie ze ścianą to
+**7,5–17,8 g w poziomie, 3–14 ramek powyżej 2 g**, a zwykła jazda **≤1,6 g w poziomie**.
+Przy 104 Hz szczyty były niższe (2–13 g) i często w jednej ramce.
 
 ## Strumień
 
 - **~107 Hz** w każdej sesji (3192 ramki / 30 s, 9570 / 90 s, 25 557 / 240 s), bez przerw.
+- **208 Hz:** START `20 10 00 d0 07 d0 00 03` daje ~210 Hz (18 881 ramek / 90 s), bez przerw.
+  Wszystkie powiadomienia mają wtedy 20 B (przy 104 Hz 20/20/16 B).
 - Powiadomienia 20 + 20 + 16 B (4 ramki po 14 B w 3 powiadomieniach, ramki rozcięte między
   powiadomieniami). Parser musi sklejać bufor, nie zakładać ramki na powiadomienie.
 - Śmieci na starcie: na stole tylko **pierwsze 4 ramki** (żyroskop 23–170 °/s w spoczynku).
@@ -81,7 +85,7 @@ nie zrywa łącza.
 - Spoczynek płasko: |a| = 1,004 g (oś Z w górę), żyroskop ≤2,2 °/s na oś.
 - Przycisk w strumieniu: 4 naciśnięcia = 4 zbocza w bajcie 1 (`22 01`), każde ~0,2 s
   (88 ramek z bitem przycisku łącznie).
-- Nasycenie: akcelerometr ±16 g ani razu (max 12,7 g na osi). Żyroskop ±2000 °/s
+- Nasycenie: akcelerometr ±16 g ani razu (max 12,7 g na osi przy 104 Hz, 14,7 g przy 208 Hz). Żyroskop ±2000 °/s
   w 2 ramkach przy stukaniu o stół. Przy zderzeniach auta oś Z max 888 °/s, moduł
   wektora (3 osie) max 1069 °/s.
 
@@ -96,19 +100,21 @@ Triki leżał płasko (Z pionowo).
 | pchnięcie bokiem w przeszkodę, na stole (~5 pchnięć, 3 wyraźne) | **3,6 / 8,0 / 9,9 g** | 0,6–1,0 g | 4–12 ramek | obrót wokół Z do 1777 °/s |
 | wjazdy autem w ścianę (90 s, od wolnych do szybkich) | **14 skoków 2,0–13,2 g**, 12 z nich > 3 g | do 5,5 g | 1–6 ramek | pierwsze cztery 4,7–6,1 g, najmocniejsze 9,8–13,2 g |
 | sama jazda autem, bez uderzeń (60 s) | **≤2,6 g** (tylko 3 ramki > 2 g, 0 > 3 g) | ≤3,6 g | | ostre ruszanie, hamowanie, skręty |
+| **208 Hz:** wjazdy autem w ścianę (7 wjazdów + kilka otarć) | **7 skoków 7,5–17,8 g** | do 11 g | 3–14 ramek > 2 g (14–67 ms) | kolejno 7,5 / 15,1 / 14,4 / 17,8 / 14,9 / 11,8 / 13,9 g |
+| **208 Hz:** jazda między wjazdami | **≤1,6 g**, jeden skok 2,2 g | ≤2,6 g | | skok 2,2 g z 4,3 g w pionie: podskok albo otarcie |
 
 Wnioski do wykrywania zderzeń:
 - **Liczyć tylko poziom (XY).** Moduł a z trzech osi myli: sama jazda dała do 5,0 g przez
   skoki w pionie (podskoki auta), więcej niż słabe zderzenia.
-- **Próg ~3 g w poziomie:** w 60 s ostrej jazdy bez uderzeń nie ma ani jednej ramki
-  powyżej 3 g (max 2,6 g), a w przejeździe z wjazdami jest 12 skoków powyżej 3 g.
-  Liczby wjazdów nie notowaliśmy, więc nie wiadomo, ile z nich próg łapie. Skoki 2,0–2,3 g
-  (odbicia albo bardzo wolne wjazdy) są nie do odróżnienia od jazdy samym progiem.
-  Kolejność skoków w logu nie rośnie równo (12,7 g jest piąty), więc „od wolnych do szybkich”
-  to tylko ogólny kierunek.
-- Zderzenie to **pojedyncze ramki**: przy 104 Hz szczyt często trafia w jedną próbkę,
-  więc wartości szczytowe są zaniżone i rozrzucone. Nie uśredniać przed progiem
-  (średnia z 3 ramek spada do 0,8–5,0 g). Warto przetestować 208 Hz.
+- **Używać 208 Hz.** Przy 104 Hz zderzenie to często jedna ramka, a szczyt bywa zaniżony
+  (średnia z 3 ramek spada do 0,8–5,0 g). Przy 208 Hz zderzenie ma 3–14 ramek powyżej 2 g
+  i szczyty 7,5–17,8 g. Wszystkie 7 wjazdów (liczonych przez kierowcę) dało skok > 7 g,
+  a między nimi jazda nie przekroczyła 2,2 g.
+- **Próg ~3 g w poziomie:** przy 208 Hz łapie 7 z 7 wjazdów z zapasem, a otarcia i podskoki
+  (≤2,2 g) zostają pod nim. Przy 104 Hz sama ostra jazda dała max 2,6 g, a wjazdy
+  12 skoków > 3 g (liczby wjazdów wtedy nie notowaliśmy). Skoki 2,0–2,3 g (otarcia,
+  odbicia, bardzo wolne wjazdy) są nie do odróżnienia od jazdy samym progiem.
+  Dla pewności można wymagać ≥2 ramek > 3 g przy 208 Hz.
 - Zmiana prędkości w ~93 ms (całka XY): zderzenia 0,43–1,37 m/s, sama jazda do 0,72 m/s
   (ostry start). Sama w sobie nie rozdziela, ale może potwierdzać próg 3 g przy szybkich.
 - Kierunek: 12 z 14 skoków miało dodatnie X, dwa z najmocniejszych (10,8 i 13,2 g) ujemne X
@@ -133,7 +139,7 @@ Wnioski do wykrywania zderzeń:
 ## Do sprawdzenia
 
 - Strumień dłuższy niż 4 min (sprawdzone 240 s) i strumień w ruchu dłużej niż 90 s.
-- 208 Hz przy zderzeniach (czy szczyty są pełniejsze).
+- Sama ostra jazda bez uderzeń przy 208 Hz (próg sprawdzony na jeździe między wjazdami).
 - Prędkość auta przy wjazdach nie była mierzona. Kolejność od wolnych do szybkich
   jest z relacji, nie z logu.
 - `triki_probe.py` wypisuje na bieżąco tylko nowy rekord „impact peak”, słabsze uderzenia
