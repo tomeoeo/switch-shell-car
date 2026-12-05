@@ -125,12 +125,12 @@ Opóźnienie reakcji: ~10–40 ms (paczki powiadomień) + do 50 ms (ramka sterow
   | 2 | 1000 ms | 1300 ms | +20% |
   | 3 | 1000 ms, druga strona | 1300 ms | +20% |
 
-  Powrót do 0 po 2 s jazdy bez zderzenia. Moc ucieczki ograniczona do 80%. Pomoc przy
-  skręcie (`SteerAssist`) działa jak dziś.
+  Powrót do 0, gdy przez 6 s po ucieczce nie było zderzenia. Moc ucieczki ograniczona do 80%.
+  Pomoc przy skręcie (`SteerAssist`) działa jak dziś.
 - **Podniesione / przewrócone**: natychmiast neutral i wstrzymanie Autopilota (czas sesji
   leci). `SETTLED` wznawia. Przewrócone dłużej niż 10 s = koniec sesji (auto samo się nie
   postawi).
-- **Przycisk w trakcie sesji**: koniec sesji (domyślnie; można to wyłączyć).
+- **Przycisk w trakcie sesji**: koniec sesji (razem ze startem jednym przełącznikiem).
 
 ## Encje (urządzenie „Triki”)
 
@@ -138,17 +138,16 @@ Opóźnienie reakcji: ~10–40 ms (paczki powiadomień) + do 50 ms (ramka sterow
 |---|---|---|
 | Czuwa | binary_sensor | ogłasza się teraz |
 | Stan | sensor (enum) | `asleep`, `awake`, `connected`, `streaming`, `unavailable` |
-| Bateria | sensor % | odczyt przy sesji, zapamiętany po restarcie |
+| Bateria | sensor % | po STOP na końcu sesji (w trakcie strumienia kapsel podaje wartość pod obciążeniem), zapamiętana po restarcie |
 | Przycisk | event | `wake` (z uśpienia), `press` (w trakcie sesji) |
 | Zdarzenie | event | `wall`, `lifted`, `settled` (+ `paw`, `stuck` w etapie 2); atrybuty: siła g, wektor |
-| Przycisk startuje kota | switch (config) | domyślnie włączony: `wake` od razu startuje kota z bieżącymi ustawieniami |
-| Przycisk kończy kota | switch (config) | domyślnie włączony |
+| Przycisk steruje trybem kot | switch (config) | domyślnie włączony: `wake` startuje kota z bieżącymi ustawieniami, `press` w trakcie go kończy |
 | Reakcja na zderzenia | switch (config) | domyślnie włączony; wyłączony = tylko liczenie |
 | Próg zderzenia | number (config) | 2,0–10,0 g, domyślnie 4,5 |
-| Zderzenia w sesji, najmocniejsze zderzenie | sensor | z ostatniej sesji, zapamiętane |
+| Zderzenia w sesji, najmocniejsze zderzenie | sensor | z bieżącej albo ostatniej sesji (po restarcie HA puste) |
 | Szczyty > 2 g | sensor (diagnostic) | ostatnie 20 szczytów w atrybucie, do strojenia progu |
 
-„Przycisk startuje kota” jest wbudowany, a nie zostawiony automatyzacji, bo liczy się czas:
+„Przycisk steruje trybem kot” jest wbudowany, a nie zostawiony automatyzacji, bo liczy się czas:
 okno ~3 min, a zdarzenie `wake` zostaje i tak do własnych automatyzacji.
 
 ## Testy
@@ -174,3 +173,23 @@ okno ~3 min, a zdarzenie `wake` zostaje i tak do własnych automatyzacji.
 - **Strumień > 4 min** i jednocześnie połączone auto: niesprawdzone, stąd ponowne łączenie.
 - **Budzenie przez HA**: adapter HA może zgłaszać ogłoszenia rzadziej niż Windows (~7/s);
   progi 3 s / 15 s mają zapas, do potwierdzenia w logu debug.
+
+## Stan implementacji (etap 1, wersja 1.2.0)
+
+Kod: `triki.py`, `triki_link.py`, zmiany w `car.py`; testy `tests-ha/test_triki.py`
+i `tests-ha/test_triki_integration.py` (dane syntetyczne; nagrania jeszcze nie).
+Różnice i doprecyzowania względem projektu wyżej, część z
+[ha-triki](https://github.com/elenium3/ha-triki):
+
+- Czuwanie: ogłoszenie świeższe niż 5 s = czuwa; śpi dopiero po 15 s ciszy **i** co najmniej
+  165 s od obudzenia albo naszego rozłączenia (krótsza cisza to zgubione ogłoszenia, nie sen).
+- Bateria: wartość odczytana w trakcie strumienia jest pod obciążeniem (27% zamiast 82%
+  u ha-triki), więc bierzemy ostatnie powiadomienie `2a19` po STOP, po 3 s spokoju
+  (najwyżej 10 s czekania, auto jest już wtedy rozłączone).
+- Strażnik strumienia: brak ramek 3 s po START = sesja bez Triki.
+- Powtórzone powiadomienia (te same bajty w < 3 ms, widziane przez proxy) są pomijane.
+- Dioda: 0,5 s świeci, 1,5 s zgaszona; po 3 nieudanych zapisach z rzędu przestaje migać.
+- Postój na kalibrację: 0,5 s ramek neutralnych po połączeniu Triki.
+- Odpytywanie historii ogłoszeń co 1 s to odczyt słownika w pamięci HA: bez radia, bez
+  łączenia, bez kosztu dla baterii Triki. Bez niego przycisk nie mógłby startować kota,
+  bo wtedy auto nie jest jeszcze połączone.

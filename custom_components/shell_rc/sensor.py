@@ -24,22 +24,30 @@ from .car import (
     STATUS_UNREACHABLE,
     ShellRcCar,
 )
-from .entity import ShellRcEntity
+from .entity import ShellRcEntity, TrikiEntity
+from .triki_link import STATES as TRIKI_STATES
 
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: ShellRcConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
     car = entry.runtime_data
-    async_add_entities(
-        [
-            BatterySensor(car),
-            BatteryCheckedSensor(car),
-            LastSeenSensor(car),
-            RssiSensor(car),
-            StatusSensor(car),
+    entities: list[SensorEntity] = [
+        BatterySensor(car),
+        BatteryCheckedSensor(car),
+        LastSeenSensor(car),
+        RssiSensor(car),
+        StatusSensor(car),
+    ]
+    if car.triki is not None:
+        entities += [
+            TrikiStateSensor(car),
+            TrikiBatterySensor(car),
+            TrikiWallsSensor(car),
+            TrikiStrongestSensor(car),
+            TrikiPeaksSensor(car),
         ]
-    )
+    async_add_entities(entities)
 
 
 class BatterySensor(ShellRcEntity, RestoreSensor):
@@ -122,3 +130,104 @@ class StatusSensor(ShellRcEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, str | None]:
         return {"last_error": self.car.last_error}
+
+
+class TrikiStateSensor(TrikiEntity, SensorEntity):
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = TRIKI_STATES
+
+    def __init__(self, car: ShellRcCar) -> None:
+        super().__init__(car, "triki_state")
+
+    @property
+    def native_value(self) -> str:
+        return self.triki.state
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        return {
+            "last_error": self.triki.last_error,
+            "in_session": self.car.triki_in_session,
+            "firmware": self.triki.firmware,
+            "rssi": self.triki.rssi,
+        }
+
+
+class TrikiBatterySensor(TrikiEntity, RestoreSensor):
+    """Measured at rest after each session (a CR2032; replace it below ~30%)."""
+
+    _attr_device_class = SensorDeviceClass.BATTERY
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, car: ShellRcCar) -> None:
+        super().__init__(car, "triki_battery")
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if self.triki.battery is None and (last := await self.async_get_last_sensor_data()) is not None:
+            if isinstance(last.native_value, (int, float)):
+                self.triki.battery = int(last.native_value)
+
+    @property
+    def native_value(self) -> int | None:
+        return self.triki.battery
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        checked = self.triki.battery_checked
+        return {"checked": checked.isoformat() if checked else None}
+
+
+class TrikiWallsSensor(TrikiEntity, SensorEntity):
+    """Wall hits in the current or last cat session."""
+
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, car: ShellRcCar) -> None:
+        super().__init__(car, "triki_walls")
+
+    @property
+    def native_value(self) -> int | None:
+        d = self.triki.detector
+        return None if d is None else d.walls
+
+
+class TrikiStrongestSensor(TrikiEntity, SensorEntity):
+    _attr_native_unit_of_measurement = "g"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 1
+
+    def __init__(self, car: ShellRcCar) -> None:
+        super().__init__(car, "triki_strongest")
+
+    @property
+    def native_value(self) -> float | None:
+        d = self.triki.detector
+        return None if d is None or not d.walls else round(d.strongest_g, 1)
+
+
+class TrikiPeaksSensor(TrikiEntity, SensorEntity):
+    """Every horizontal peak above 2 g (last 20), to tune the threshold at cat speed."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, car: ShellRcCar) -> None:
+        super().__init__(car, "triki_peaks")
+
+    @property
+    def native_value(self) -> int | None:
+        d = self.triki.detector
+        return None if d is None else len(d.peaks)
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        d = self.triki.detector
+        if d is None:
+            return {}
+        return {
+            "threshold_g": d.threshold_g,
+            "peaks_g": [p.force_g for p in d.peaks],
+            "while_driving": [p.moving for p in d.peaks],
+        }

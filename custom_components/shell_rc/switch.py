@@ -5,20 +5,24 @@ from __future__ import annotations
 from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
 from . import ShellRcConfigEntry
 from .car import ShellRcCar
-from .entity import ShellRcEntity
+from .entity import ShellRcEntity, TrikiEntity
 
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: ShellRcConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
     car = entry.runtime_data
-    async_add_entities([CatModeSwitch(car), LightsSwitch(car)])
+    entities: list[SwitchEntity] = [CatModeSwitch(car), LightsSwitch(car)]
+    if car.triki is not None:
+        entities += [TrikiSetting(car, "triki_button_cat"), TrikiSetting(car, "triki_react")]
+    async_add_entities(entities)
 
 
 class CatModeSwitch(ShellRcEntity, SwitchEntity):
@@ -61,4 +65,32 @@ class LightsSwitch(ShellRcEntity, SwitchEntity, RestoreEntity):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         self.car.lights = False
+        self.async_write_ha_state()
+
+
+class TrikiSetting(TrikiEntity, SwitchEntity, RestoreEntity):
+    """triki_button_cat: a press of a sleeping cap starts cat mode, a press during it stops it.
+    triki_react: escape after a wall hit (off = only count hits). Both on by default."""
+
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, car: ShellRcCar, key: str) -> None:
+        super().__init__(car, key)
+        self._key = key
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if (last := await self.async_get_last_state()) is not None and last.state in ("on", "off"):
+            setattr(self.car, self._key, last.state == "on")
+
+    @property
+    def is_on(self) -> bool:
+        return bool(getattr(self.car, self._key))
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        setattr(self.car, self._key, True)
+        self.async_write_ha_state()
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        setattr(self.car, self._key, False)
         self.async_write_ha_state()

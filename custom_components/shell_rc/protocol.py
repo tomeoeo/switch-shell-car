@@ -171,6 +171,10 @@ class Autopilot:
             self._new_segment(now_ms)
         return replace(self._seg, lights=lights)
 
+    def skip_segment(self, now_ms: int) -> None:
+        """Pick a new segment on the next update (after a Triki escape)."""
+        self._seg_end = now_ms
+
     def remaining_s(self, now_ms: int) -> int:
         if self.done or self.end_ms <= now_ms:
             return 0

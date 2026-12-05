@@ -22,9 +22,10 @@
     "step": {
       "init": {
         "data": {
-          "battery_interval": "Co ile minut sprawdzać baterię (0 = wyłączone)"
+          "battery_interval": "Co ile minut sprawdzać baterię (0 = wyłączone)",
+          "triki_address": "Triki na aucie"
         },
-        "description": "Co ten czas Home Assistant łączy się na chwilę z autem, żeby odczytać baterię (tylko gdy auto jest widoczne)."
+        "description": "Co ten czas Home Assistant łączy się na chwilę z autem, żeby odczytać baterię (tylko gdy auto jest widoczne). Triki: kapsel Żabka Triki przyklejony do auta (zderzenia, jego przycisk włącza tryb kot). Naciśnij kapsel, żeby pojawił się na liście; nie może być dodany do integracji Żabka Triki."
       }
     }
   },
@@ -52,6 +53,27 @@
           "unreachable": "Niedostępne",
           "error": "Błąd"
         }
+      },
+      "triki_state": {
+        "name": "Stan",
+        "state": {
+          "asleep": "Śpi",
+          "awake": "Czuwa",
+          "connected": "Łączenie",
+          "streaming": "Mierzy"
+        }
+      },
+      "triki_battery": {
+        "name": "Bateria"
+      },
+      "triki_walls": {
+        "name": "Zderzenia"
+      },
+      "triki_strongest": {
+        "name": "Najmocniejsze zderzenie"
+      },
+      "triki_peaks": {
+        "name": "Szczyty powyżej 2 g"
       }
     },
     "binary_sensor": {
@@ -64,6 +86,9 @@
       },
       "connected": {
         "name": "Połączone"
+      },
+      "triki_awake": {
+        "name": "Czuwa"
       }
     },
     "switch": {
@@ -72,6 +97,12 @@
       },
       "lights": {
         "name": "Światła"
+      },
+      "triki_button_cat": {
+        "name": "Przycisk steruje trybem kot"
+      },
+      "triki_react": {
+        "name": "Ucieczka po zderzeniu"
       }
     },
     "button": {
@@ -91,6 +122,34 @@
       },
       "cat_max": {
         "name": "Tryb kot: maksymalna prędkość"
+      },
+      "triki_threshold": {
+        "name": "Próg zderzenia"
+      }
+    },
+    "event": {
+      "triki_button": {
+        "name": "Przycisk",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "wake": "Obudzony",
+              "press": "Naciśnięty"
+            }
+          }
+        }
+      },
+      "triki_impact": {
+        "name": "Uderzenie",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "wall": "Ściana",
+              "tipped": "Przewrócone",
+              "upright": "Z powrotem na kołach"
+            }
+          }
+        }
       }
     }
   }

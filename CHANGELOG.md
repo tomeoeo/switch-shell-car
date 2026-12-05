@@ -1,5 +1,25 @@
 # Changelog / Zmiany
 
+## 1.2.0 — unreleased
+
+Home Assistant only; the Switch app is unchanged (still 1.1.0).
+
+### English
+- Optional Żabka Triki cap on the car ([docs](docs/home-assistant.md#triki-on-the-car-optional)):
+  its button starts cat mode (the LED blinks slowly while it runs, a press ends it), wall
+  hits make the car back off and turn away (stronger after repeated hits), the motor stops
+  when the car tips over, and the cap's battery is measured after each session.
+- Triki entities: awake, state, battery, button and impact events, wall hits, strongest
+  hit, peaks above 2 g, and settings for the button, the escape and the threshold.
+
+### Polski
+- Opcjonalny kapsel Żabka Triki na aucie ([opis](docs/home-assistant.pl.md#triki-na-aucie-opcjonalnie)):
+  jego przycisk włącza tryb kot (w trakcie dioda wolno miga, naciśnięcie kończy), po
+  zderzeniu ze ścianą auto cofa i skręca (mocniej po kolejnych uderzeniach), silnik staje,
+  gdy auto się przewróci, a bateria kapsla jest mierzona po każdej sesji.
+- Encje Triki: czuwa, stan, bateria, zdarzenia przycisku i uderzeń, zderzenia,
+  najmocniejsze zderzenie, szczyty powyżej 2 g oraz ustawienia przycisku, ucieczki i progu.
+
 ## 1.1.1 — 2026-11-25
 
 Home Assistant only; the Switch app is unchanged (still 1.1.0).

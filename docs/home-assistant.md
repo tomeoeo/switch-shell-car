@@ -53,6 +53,43 @@ Marvel 2026 module with a check every 30 minutes). The history of the **Battery*
 **Visible** entities will show it for your car. Readings taken while driving can be low
 (voltage sag under load). Readings at rest are the reliable ones.
 
+## Triki on the car (optional)
+
+A Żabka **Triki** cap (the motion sensor from the Żappka games, a CR2032 inside) glued flat
+to the car's roof gives cat mode a sense of touch:
+
+- **Its button starts cat mode.** A sleeping cap advertises only after a press, so HA
+  takes "adverts again after silence" as the press. During cat mode the LED blinks slowly,
+  and a press ends the session.
+- **Wall hits:** the car brakes, reverses turning and drives off the other way. Another hit
+  within 6 s means the turn was too weak: the next escape is longer and faster (3 levels).
+- **Tipped over or falling:** the motor stops at once; after 10 s on its side the session
+  ends.
+- **Battery** of the cap, measured at rest after each session.
+
+Set it up: press the cap, then the car's *Configure* → **Triki on the car** → pick it.
+Don't add the same cap to the [Żabka Triki](https://github.com/elenium3/ha-triki)
+integration: it would keep it connected.
+
+| entity (on the "Triki" device) | what it does |
+|---|---|
+| Awake | the cap advertises or is connected (it sleeps ~3 min after a press or a session) |
+| State | asleep / awake / connecting / measuring (`last_error`, `in_session` attributes) |
+| Battery (%) | at rest after each session; replace the cell below ~30% (a weak cell can freeze the cap) |
+| Button (event) | `wake` (a press woke it), `press` (during cat mode) |
+| Impact (event) | `wall` (`force_g`, `vector`), `tipped`, `upright` |
+| Wall hits, Strongest hit | from the current or last session |
+| Button controls cat mode | on: a press starts cat mode, a press during it stops it |
+| Escape after a wall hit | off: hits are only counted |
+| Wall hit threshold | 4.5 g by default: horizontal acceleration that counts as a hit |
+| Peaks above 2 g | diagnostics: every peak in the session, to tune the threshold |
+
+Limits (firmware 3.2.1-A): only the button wakes the cap, motion doesn't; for ~3 min after
+a press or a session it keeps advertising, so a second press in that time is not seen. If
+the cap is asleep or doesn't answer, cat mode runs as before, without hit detection.
+Measurements and design: [triki-wyniki.md](research/triki-wyniki.md),
+[triki-integracja.md](research/triki-integracja.md) (Polish).
+
 ## Automations
 
 The cat hit a vibration sensor (e.g. an Aqara Vibration Sensor on the scratching post):

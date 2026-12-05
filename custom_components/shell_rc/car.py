@@ -31,6 +31,8 @@ from .const import (
     VISIBLE_WINDOW_S,
 )
 from .protocol import BATTERY_UUID, CONTROL_UUID, Autopilot, Codec, DriveCmd, SteerAssist, neutral
+from .triki import DEFAULT_THRESHOLD_G, Reflex, TrikiEvent
+from .triki_link import TrikiLink
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -40,6 +42,9 @@ STATUS_CAT = "cat"
 STATUS_BATTERY = "battery_check"
 STATUS_UNREACHABLE = "unreachable"
 STATUS_ERROR = "error"
+
+
+TRIKI_CALIBRATION_S = 0.5  # the car stands still while the cap measures gravity
 
 
 class CarUnreachable(Exception):
@@ -57,7 +62,14 @@ def _has_characteristics(client: BleakClient) -> bool:
 class ShellRcCar:
     """State + BLE logic for one car. Entities subscribe with add_listener."""
 
-    def __init__(self, hass: HomeAssistant, address: str, name: str, battery_interval_min: int) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        address: str,
+        name: str,
+        battery_interval_min: int,
+        triki_address: str | None = None,
+    ) -> None:
         self.hass = hass
         self.address = address
         self.name = name
@@ -85,6 +97,19 @@ class ShellRcCar:
         self.cat_min = DEFAULT_CAT_MIN
         self.cat_max = DEFAULT_CAT_MAX
 
+        # Triki cap on the car (optional): wake-up button, impacts, escapes.
+        self.triki: TrikiLink | None = (
+            TrikiLink(hass, triki_address, self._changed, self._on_triki_wake) if triki_address else None
+        )
+        self.triki_button_cat = True
+        self.triki_react = True
+        self.triki_threshold = DEFAULT_THRESHOLD_G
+        self.triki_in_session = False
+        self._reflex: Reflex | None = None
+        self._last_cmd: DriveCmd = neutral()
+        self._session_t0 = 0.0
+        self._event_listeners: dict[str, list[Callable[[str, dict], None]]] = {}
+
     # ------------------------------------------------------------------
     # listeners
 
@@ -102,6 +127,21 @@ class ShellRcCar:
     def _changed(self) -> None:
         for cb in list(self._listeners):
             cb()
+
+    @callback
+    def add_event_listener(self, channel: str, cb: Callable[[str, dict], None]) -> CALLBACK_TYPE:
+        self._event_listeners.setdefault(channel, []).append(cb)
+
+        @callback
+        def remove() -> None:
+            self._event_listeners[channel].remove(cb)
+
+        return remove
+
+    @callback
+    def _fire(self, channel: str, event_type: str, attrs: dict | None = None) -> None:
+        for cb in list(self._event_listeners.get(channel, [])):
+            cb(event_type, attrs or {})
 
     @property
     def visible(self) -> bool:
@@ -132,6 +172,8 @@ class ShellRcCar:
                 )
             )
         self._refresh_from_history()
+        if self.triki is not None:
+            await self.triki.async_start()
 
     async def async_stop(self) -> None:
         for unsub in self._unsubs:
@@ -144,6 +186,8 @@ class ShellRcCar:
                 await self._task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001 - shutting down
                 pass
+        if self.triki is not None:
+            await self.triki.async_stop()
 
     @callback
     def _on_advertisement(
@@ -326,21 +370,46 @@ class ShellRcCar:
 
     async def _run_cat(self, seconds: int) -> None:
         client: BleakClient | None = None
+        triki_open = False
         try:
             async with self._session_lock:
                 client = await self._connect()
                 self.status = STATUS_CAT
-                start = time.monotonic()
+                self._session_t0 = time.monotonic()
+                self._last_cmd = neutral(self.lights)
+                triki_open = await self._open_triki(client)
+                reflex = self._reflex = Reflex(cruise_max=self.cat_max) if triki_open else None
+                if triki_open:
+                    await self._hold_neutral(client, TRIKI_CALIBRATION_S)
+                start = self._session_t0
+                now_ms = int((time.monotonic() - start) * 1000)
                 pilot = Autopilot(
-                    int(time.time() * 1000) & 0xFFFFFFFF, 0, int(seconds * 1000), self.cat_min, self.cat_max
+                    int(time.time() * 1000) & 0xFFFFFFFF, now_ms, int(seconds * 1000), self.cat_min, self.cat_max
                 )
                 steer = SteerAssist()
-                _LOGGER.info("%s: cat mode %s s, speed %s-%s%%", self.name, seconds, self.cat_min, self.cat_max)
+                _LOGGER.info(
+                    "%s: cat mode %s s, speed %s-%s%%%s",
+                    self.name,
+                    seconds,
+                    self.cat_min,
+                    self.cat_max,
+                    " with Triki" if triki_open else "",
+                )
                 next_t = time.monotonic()
                 last_left = -1
                 while not self._stop_cat.is_set() and client.is_connected:
                     now_ms = int((time.monotonic() - start) * 1000)
-                    cmd = steer.apply(pilot.update(now_ms, self.lights), now_ms)
+                    cmd = pilot.update(now_ms, self.lights)
+                    if reflex is not None:
+                        cmd = reflex.apply(cmd, now_ms)
+                        if reflex.take_finished():
+                            pilot.skip_segment(now_ms)
+                        if reflex.give_up(now_ms):
+                            _LOGGER.info("%s: tipped over for 10 s, ending cat mode", self.name)
+                            self.last_error = "auto przewrocone, koniec trybu kot"
+                            break
+                    cmd = steer.apply(cmd, now_ms)
+                    self._last_cmd = cmd
                     await self._write(client, cmd)
                     if pilot.done:
                         break
@@ -359,11 +428,87 @@ class ShellRcCar:
         except Exception as err:  # noqa: BLE001 - report any BLE failure in the status sensor
             self._fail(err)
         finally:
+            self._last_cmd = neutral(self.lights)
             if client is not None:
                 await self._disconnect(client)
             self.cat_active = False
             self.cat_left_s = 0
+            self._reflex = None
+            self.triki_in_session = False
             self._changed()
+            if triki_open and self.triki is not None:
+                await self.triki.async_close()  # STOP, resting battery, disconnect
+                self._changed()
+
+    # ------------------------------------------------------------------
+    # Triki
+
+    async def _open_triki(self, client: BleakClient) -> bool:
+        """Connect the cap after the car; a session runs fine without it.
+
+        The car keeps getting neutral frames meanwhile (a connect can take seconds).
+        """
+        if self.triki is None:
+            return False
+        feeder = asyncio.create_task(self._hold_neutral(client, 30.0))
+        try:
+            await self.triki.async_open(self._on_triki_event, self._moving, self.triki_threshold)
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:  # noqa: BLE001 - cat mode goes on without impact detection
+            self.triki.last_error = str(err) or type(err).__name__
+            _LOGGER.info("%s: cat mode without Triki: %s", self.name, self.triki.last_error)
+            self._changed()
+            return False
+        finally:
+            feeder.cancel()
+            try:
+                await feeder
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001 - only keeps the car fed
+                pass
+        self.triki_in_session = True
+        self._changed()
+        return True
+
+    async def _hold_neutral(self, client: BleakClient, seconds: float) -> None:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end and not self._stop_cat.is_set() and client.is_connected:
+            await self._write(client, neutral(self.lights))
+            await asyncio.sleep(FRAME_INTERVAL_S)
+
+    def _moving(self) -> bool:
+        return self._last_cmd.throttle != 0
+
+    @callback
+    def _on_triki_wake(self) -> None:
+        """Its button woke the cap (a sleeping cap advertises only after a press)."""
+        self._fire("triki_button", "wake")
+        if self.triki_button_cat and not self.cat_active:
+            _LOGGER.info("%s: Triki button, starting cat mode", self.name)
+            self.async_start_cat()
+
+    @callback
+    def _on_triki_event(self, ev: TrikiEvent) -> None:
+        now_ms = int((time.monotonic() - self._session_t0) * 1000)
+        reflex = self._reflex
+        if ev.kind == "button":
+            self._fire("triki_button", "press")
+            if self.triki_button_cat and self.cat_active:
+                _LOGGER.info("%s: Triki button, stopping cat mode", self.name)
+                self._stop_cat.set()
+            return
+        attrs: dict = {}
+        if ev.kind == "wall":
+            attrs = {"force_g": ev.force_g, "vector": list(ev.vector)}
+            _LOGGER.debug("%s: wall %.1f g %s", self.name, ev.force_g, ev.vector)
+            if reflex is not None and self.triki_react:
+                reflex.on_wall(now_ms, self._last_cmd.throttle)
+        elif ev.kind == "tipped" and reflex is not None:
+            reflex.on_tipped(now_ms)  # safety: always, even with reactions off
+        elif ev.kind == "upright" and reflex is not None:
+            reflex.on_upright(now_ms)
+        self._fire("triki_impact", ev.kind, attrs)
+        self._changed()
 
     async def _run_battery_check(self) -> None:
         client: BleakClient | None = None

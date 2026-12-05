@@ -1,0 +1,425 @@
+"""Zabka Triki IMU cap on the car: protocol, frames, impact detection, escapes.
+
+Pure Python, no Home Assistant imports (unit-tested in tests-ha/).
+Measurements: docs/research/triki-wyniki.md. Design: docs/research/triki-integracja.md.
+Protocol (community reverse engineering): github.com/Maku-hub/TrikiScope,
+github.com/elenium3/ha-triki.
+
+Nordic UART service; we write only START, STOP (RX) and the LED bit (CTRL).
+A single 0x42 on RX reboots the cap into DFU mode: never write anything else.
+
+Frame (14 bytes): 22 | button(0/1) | gyro x y z | accel x y z (int16 LE)
+  gyro +-2000 dps -> 14.286 LSB per deg/s, accel +-16 g -> 2048 LSB per g
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field, replace
+import math
+import struct
+
+from .protocol import NEUTRAL, SPEED_MAX, DriveCmd
+
+NUS_RX_UUID = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
+NUS_TX_UUID = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
+CTRL_UUID = "6e400004-b5a3-f393-e0a9-e50e24dcca9e"  # bit 0 = green LED
+BATTERY_LEVEL_UUID = "00002a19-0000-1000-8000-00805f9b34fb"
+FIRMWARE_UUID = "00002a26-0000-1000-8000-00805f9b34fb"
+
+RATE_HZ = 208  # at 104 Hz a wall hit is often a single, flattened frame
+STOP = bytes.fromhex("20000000000000")
+LED_ON = b"\x01"
+LED_OFF = b"\x00"
+
+FRAME_LEN = 14
+HEADER = 0x22
+GYRO_LSB_PER_DPS = 1000 / 70
+ACCEL_LSB_PER_G = 2048.0
+SKIP_FRAMES = 20  # start-up noise (measured: 4 bad frames)
+
+DEFAULT_THRESHOLD_G = 4.5  # 208 Hz: driving <= 2.9 g, weakest wall hit 7.5 g (horizontal)
+
+
+def start_command(rate_hz: int = RATE_HZ) -> bytes:
+    """0x20, accel +-16 g, gyro +-2000 dps, rate (u16 LE each), flags 0x03."""
+    if rate_hz not in (26, 52, 104, 208):
+        raise ValueError(f"unsupported rate {rate_hz}")
+    return bytes([0x20]) + struct.pack("<HHH", 16, 2000, rate_hz) + b"\x03"
+
+
+def is_triki_name(name: str | None) -> bool:
+    return bool(name) and name.startswith("Triki")
+
+
+@dataclass(frozen=True, slots=True)
+class Sample:
+    gx: float
+    gy: float
+    gz: float
+    ax: float
+    ay: float
+    az: float
+    button: bool
+
+    @classmethod
+    def from_frame(cls, f: bytes) -> Sample:
+        gx, gy, gz, ax, ay, az = struct.unpack_from("<6h", f, 2)
+        return cls(
+            gx / GYRO_LSB_PER_DPS,
+            gy / GYRO_LSB_PER_DPS,
+            gz / GYRO_LSB_PER_DPS,
+            ax / ACCEL_LSB_PER_G,
+            ay / ACCEL_LSB_PER_G,
+            az / ACCEL_LSB_PER_G,
+            f[1] == 1,
+        )
+
+
+class FrameParser:
+    """Rebuilds frames from notifications (20/20/16 B, frames split across them).
+
+    "22 00" also occurs inside data (a raw value of 34), so after losing sync a
+    frame boundary is accepted only when another header follows 14 bytes later.
+    """
+
+    def __init__(self, skip: int = SKIP_FRAMES) -> None:
+        self._buf = bytearray()
+        self._synced = False
+        self._skip = skip
+        self.frames = 0
+        self.dropped = 0
+
+    @staticmethod
+    def _header(buf: bytearray, i: int) -> bool:
+        return buf[i] == HEADER and buf[i + 1] in (0, 1)
+
+    def push(self, data: bytes) -> list[Sample]:
+        buf = self._buf
+        buf += data
+        out: list[Sample] = []
+        while True:
+            if self._synced:
+                if len(buf) < 2:
+                    break
+                if not self._header(buf, 0):
+                    self._synced = False
+                    continue
+                if len(buf) < FRAME_LEN:
+                    break
+                frame = bytes(buf[:FRAME_LEN])
+                del buf[:FRAME_LEN]
+                self.frames += 1
+                if self._skip > 0:
+                    self._skip -= 1
+                else:
+                    out.append(Sample.from_frame(frame))
+                continue
+            # Not synced: find a header confirmed by the next one.
+            i = 0
+            found = -1
+            while i + FRAME_LEN + 1 < len(buf):
+                if self._header(buf, i) and self._header(buf, i + FRAME_LEN):
+                    found = i
+                    break
+                i += 1
+            if found >= 0:
+                self.dropped += found
+                del buf[:found]
+                self._synced = True
+                continue
+            # Keep a tail that may still become a confirmed header.
+            keep = min(len(buf), FRAME_LEN + 1)
+            self.dropped += len(buf) - keep
+            del buf[: len(buf) - keep]
+            break
+        return out
+
+
+def _norm(v: tuple[float, float, float]) -> float:
+    return math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+
+
+def _unit(v: tuple[float, float, float]) -> tuple[float, float, float]:
+    n = _norm(v)
+    return (0.0, 0.0, 1.0) if n < 1e-6 else (v[0] / n, v[1] / n, v[2] / n)
+
+
+def _dot(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+class Calibration:
+    """Gravity direction while the car stands still at the start of a session.
+
+    Works for a cap glued on at an angle. If it never keeps still, the mean
+    acceleration over max_s is taken instead.
+    """
+
+    def __init__(self, rate_hz: int = RATE_HZ, still_s: float = 0.4, max_s: float = 2.0) -> None:
+        self._window = max(4, int(still_s * rate_hz))
+        self._max = int(max_s * rate_hz)
+        self._recent: deque[Sample] = deque(maxlen=self._window)
+        self._sum = [0.0, 0.0, 0.0]
+        self._n = 0
+        self.gravity: tuple[float, float, float] | None = None
+        self.still = False
+
+    @property
+    def done(self) -> bool:
+        return self.gravity is not None
+
+    def feed(self, s: Sample) -> bool:
+        if self.gravity is not None:
+            return True
+        self._recent.append(s)
+        self._sum[0] += s.ax
+        self._sum[1] += s.ay
+        self._sum[2] += s.az
+        self._n += 1
+        if len(self._recent) == self._window:
+            mags = [_norm((r.ax, r.ay, r.az)) for r in self._recent]
+            mean = sum(mags) / len(mags)
+            spread = max(mags) - min(mags)
+            rot = max(max(abs(r.gx), abs(r.gy), abs(r.gz)) for r in self._recent)
+            if 0.85 < mean < 1.15 and spread < 0.15 and rot < 15:
+                w = self._window
+                self.gravity = _unit(
+                    (
+                        sum(r.ax for r in self._recent) / w,
+                        sum(r.ay for r in self._recent) / w,
+                        sum(r.az for r in self._recent) / w,
+                    )
+                )
+                self.still = True
+                return True
+        if self._n >= self._max:
+            self.gravity = _unit((self._sum[0], self._sum[1], self._sum[2]))
+            return True
+        return False
+
+
+@dataclass(frozen=True)
+class TrikiEvent:
+    kind: str  # "wall", "tipped", "upright", "button"
+    force_g: float = 0.0
+    vector: tuple[float, float, float] = (0.0, 0.0, 0.0)  # horizontal accel at the peak, sensor axes
+
+
+@dataclass
+class Peak:
+    force_g: float
+    moving: bool
+
+
+class ImpactDetector:
+    """Wall hits, tipping over and the button, from 208 Hz samples.
+
+    Only the horizontal part of the acceleration counts (gravity removed with
+    the calibrated direction): bumps and thresholds give up to 6.5 g vertically
+    while plain driving stays <= 2.9 g horizontally.
+    """
+
+    PEAK_FLOOR_G = 2.0  # excursions above this are kept for tuning the threshold
+    WINDOW = 5  # frames after the first crossing to find the peak (~24 ms)
+    REFRACTORY_S = 0.4
+    COAST_S = 0.3  # the car still rolls this long after the motor stops
+    TIP_ANGLE = 50.0
+    TIP_S = 0.3
+    FREEFALL_G = 0.3
+    FREEFALL_FRAMES = 3
+    UPRIGHT_ANGLE = 20.0
+    UPRIGHT_S = 1.0
+
+    def __init__(self, threshold_g: float = DEFAULT_THRESHOLD_G, rate_hz: int = RATE_HZ) -> None:
+        self.threshold_g = threshold_g
+        self.rate_hz = rate_hz
+        self.calibration = Calibration(rate_hz)
+        self.peaks: deque[Peak] = deque(maxlen=20)
+        self.walls = 0
+        self.strongest_g = 0.0
+        self.tipped = False
+        self._n = 0
+        self._button = False
+        self._last_moving = -10**9
+        self._refractory_until = -1
+        self._pending: tuple[int, float, tuple[float, float, float]] | None = None  # start, peak, vector
+        self._exc_peak = 0.0
+        self._exc_moving = False
+        self._exc_quiet = 0
+        self._lp: tuple[float, float, float] | None = None
+        self._tilt_frames = 0
+        self._fall_frames = 0
+        self._upright_frames = 0
+
+    def _frames(self, seconds: float) -> int:
+        return max(1, int(seconds * self.rate_hz))
+
+    def feed(self, s: Sample, moving: bool) -> list[TrikiEvent]:
+        events: list[TrikiEvent] = []
+        if s.button and not self._button:
+            events.append(TrikiEvent("button"))
+        self._button = s.button
+        if not self.calibration.feed(s) or self.calibration.gravity is None:
+            return events
+        g = self.calibration.gravity
+        n = self._n = self._n + 1
+        if moving:
+            self._last_moving = n
+        rolling = n - self._last_moving <= self._frames(self.COAST_S)
+
+        a = (s.ax, s.ay, s.az)
+        along = _dot(a, g)
+        h = (a[0] - along * g[0], a[1] - along * g[1], a[2] - along * g[2])
+        mag = _norm(h)
+
+        # Excursions above 2 g, for the "peaks" diagnostics.
+        if mag >= self.PEAK_FLOOR_G:
+            self._exc_peak = max(self._exc_peak, mag)
+            self._exc_moving = self._exc_moving or rolling
+            self._exc_quiet = 0
+        elif self._exc_peak:
+            self._exc_quiet += 1
+            if self._exc_quiet >= 3:
+                self.peaks.append(Peak(round(self._exc_peak, 1), self._exc_moving))
+                self._exc_peak = 0.0
+                self._exc_moving = False
+
+        # Wall hit: first crossing while driving, peak over the next frames.
+        if self._pending is not None:
+            start, peak, vec = self._pending
+            if mag > peak:
+                self._pending = (start, mag, h)
+            if n - start >= self.WINDOW:
+                _, peak, vec = self._pending
+                self._pending = None
+                self.walls += 1
+                self.strongest_g = max(self.strongest_g, peak)
+                events.append(TrikiEvent("wall", round(peak, 1), tuple(round(x, 2) for x in vec)))
+        elif mag >= self.threshold_g and rolling and n >= self._refractory_until and not self.tipped:
+            self._pending = (n, mag, h)
+            self._refractory_until = n + self._frames(self.REFRACTORY_S)
+
+        events.extend(self._tip(a, g))
+        return events
+
+    def _tip(self, a: tuple[float, float, float], g: tuple[float, float, float]) -> list[TrikiEvent]:
+        alpha = 1.0 / (0.2 * self.rate_hz)
+        lp = self._lp = (
+            a
+            if self._lp is None
+            else (
+                self._lp[0] + alpha * (a[0] - self._lp[0]),
+                self._lp[1] + alpha * (a[1] - self._lp[1]),
+                self._lp[2] + alpha * (a[2] - self._lp[2]),
+            )
+        )
+        cos = max(-1.0, min(1.0, _dot(_unit(lp), g)))
+        angle = math.degrees(math.acos(cos))
+        total = _norm(a)
+        self._fall_frames = self._fall_frames + 1 if total < self.FREEFALL_G else 0
+        if not self.tipped:
+            self._tilt_frames = self._tilt_frames + 1 if angle > self.TIP_ANGLE else 0
+            if self._tilt_frames >= self._frames(self.TIP_S) or self._fall_frames >= self.FREEFALL_FRAMES:
+                self.tipped = True
+                self._upright_frames = 0
+                self._pending = None
+                return [TrikiEvent("tipped")]
+            return []
+        upright = angle < self.UPRIGHT_ANGLE and 0.8 < total < 1.2
+        self._upright_frames = self._upright_frames + 1 if upright else 0
+        if self._upright_frames >= self._frames(self.UPRIGHT_S):
+            self.tipped = False
+            self._tilt_frames = 0
+            return [TrikiEvent("upright")]
+        return []
+
+
+# Escape after a wall hit: (reverse ms, forward-turn ms, extra speed %) per level.
+ESCAPE_LEVELS = ((400, 500, 0), (700, 900, 10), (1000, 1300, 20), (1000, 1300, 20))
+ESCAPE_BRAKE_MS = 150
+ESCAPE_MIN_SPEED = 50
+ESCAPE_MAX_SPEED = 80
+ESCALATE_WINDOW_MS = 6000  # a hit this soon after the last escape: it was too weak
+TIPPED_GIVE_UP_MS = 10_000  # the car can't right itself
+
+
+@dataclass
+class Reflex:
+    """Overrides the autopilot after a wall hit: brake, reverse turning, drive off.
+
+    The car steers with a front motor, so reversing with the wheels to one side
+    swings the nose to the other side; the forward part keeps turning that way.
+    Without the hit direction (stage 1) the side alternates between escapes and
+    is kept while escalating, except at the last level.
+    """
+
+    cruise_max: int = 60  # the cat's upper speed
+    level: int = 0
+    escapes: int = 0
+    paused: bool = False
+    _steps: list[tuple[DriveCmd, int]] = field(default_factory=list)  # (cmd, until_ms)
+    _side: int = 1
+    _last_end_ms: int | None = None
+    _tipped_since: int | None = None
+    _finished: bool = False
+
+    @property
+    def active(self) -> bool:
+        return bool(self._steps)
+
+    def on_wall(self, now_ms: int, throttle: int) -> None:
+        if self.paused:
+            return
+        recent = self.active or (
+            self._last_end_ms is not None and now_ms - self._last_end_ms <= ESCALATE_WINDOW_MS
+        )
+        if recent:
+            self.level = min(self.level + 1, len(ESCAPE_LEVELS) - 1)
+            if self.level == len(ESCAPE_LEVELS) - 1:
+                self._side = -self._side
+        else:
+            self.level = 0
+            self._side = -self._side
+        back_ms, turn_ms, boost = ESCAPE_LEVELS[self.level]
+        speed = min(ESCAPE_MAX_SPEED, SPEED_MAX, max(self.cruise_max, ESCAPE_MIN_SPEED) + boost)
+        away = -throttle if throttle else -1  # unknown direction: assume it was going forward
+        t = now_ms + ESCAPE_BRAKE_MS
+        steps = [(NEUTRAL, t)]
+        t += back_ms
+        steps.append((DriveCmd(away, self._side, speed), t))
+        t += turn_ms
+        steps.append((DriveCmd(-away, -self._side, speed), t))
+        self._steps = steps
+        self.escapes += 1
+
+    def on_tipped(self, now_ms: int) -> None:
+        self.paused = True
+        self._steps = []
+        self._tipped_since = now_ms
+
+    def on_upright(self, now_ms: int) -> None:
+        self.paused = False
+        self._tipped_since = None
+        self._finished = True  # start a fresh autopilot segment
+
+    def give_up(self, now_ms: int) -> bool:
+        return self._tipped_since is not None and now_ms - self._tipped_since >= TIPPED_GIVE_UP_MS
+
+    def apply(self, cmd: DriveCmd, now_ms: int) -> DriveCmd:
+        """The command to send instead of the autopilot's, if any."""
+        if self.paused:
+            return replace(NEUTRAL, lights=cmd.lights)
+        while self._steps and now_ms >= self._steps[0][1]:
+            self._steps.pop(0)
+            if not self._steps:
+                self._last_end_ms = now_ms
+                self._finished = True
+        if self._steps:
+            return replace(self._steps[0][0], lights=cmd.lights)
+        return cmd
+
+    def take_finished(self) -> bool:
+        """True once after an escape (or a pause) ended: start a new segment."""
+        done, self._finished = self._finished, False
+        return done

@@ -3,26 +3,28 @@
 from __future__ import annotations
 
 from homeassistant.components.number import NumberMode, RestoreNumber
-from homeassistant.const import PERCENTAGE, UnitOfTime
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import ShellRcConfigEntry
 from .car import ShellRcCar
-from .entity import ShellRcEntity
+from .entity import ShellRcEntity, TrikiEntity
+from .triki import DEFAULT_THRESHOLD_G
 
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: ShellRcConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
     car = entry.runtime_data
-    async_add_entities(
-        [
-            CarNumber(car, "cat_seconds", 10, 1800, 10, UnitOfTime.SECONDS),
-            CarNumber(car, "cat_min", 10, 100, 5, PERCENTAGE),
-            CarNumber(car, "cat_max", 10, 100, 5, PERCENTAGE),
-        ]
-    )
+    entities: list[RestoreNumber] = [
+        CarNumber(car, "cat_seconds", 10, 1800, 10, UnitOfTime.SECONDS),
+        CarNumber(car, "cat_min", 10, 100, 5, PERCENTAGE),
+        CarNumber(car, "cat_max", 10, 100, 5, PERCENTAGE),
+    ]
+    if car.triki is not None:
+        entities.append(TrikiThreshold(car))
+    async_add_entities(entities)
 
 
 class CarNumber(ShellRcEntity, RestoreNumber):
@@ -57,3 +59,30 @@ class CarNumber(ShellRcEntity, RestoreNumber):
     async def async_set_native_value(self, value: float) -> None:
         self._set(int(value))
         self.car._changed()  # noqa: SLF001 - refresh the sibling min/max entities too
+
+
+class TrikiThreshold(TrikiEntity, RestoreNumber):
+    """Horizontal acceleration that counts as a wall hit (taken at the next session)."""
+
+    _attr_mode = NumberMode.SLIDER
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_native_min_value = 2.0
+    _attr_native_max_value = 10.0
+    _attr_native_step = 0.5
+    _attr_native_unit_of_measurement = "g"
+
+    def __init__(self, car: ShellRcCar) -> None:
+        super().__init__(car, "triki_threshold")
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if (last := await self.async_get_last_number_data()) is not None and last.native_value is not None:
+            self.car.triki_threshold = float(last.native_value)
+
+    @property
+    def native_value(self) -> float:
+        return self.car.triki_threshold
+
+    async def async_set_native_value(self, value: float) -> None:
+        self.car.triki_threshold = float(value) if value else DEFAULT_THRESHOLD_G
+        self.async_write_ha_state()

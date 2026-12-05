@@ -52,6 +52,43 @@ na module Marvel 2026 z pomiarem co 30 minut). Historia encji **Bateria** i **Wi
 pokaże to u Ciebie. Odczyty w trakcie jazdy bywają zaniżone (spadek napięcia pod obciążeniem).
 Wiarygodne są odczyty w spoczynku.
 
+## Triki na aucie (opcjonalnie)
+
+Kapsel **Żabka Triki** (czujnik ruchu z gier Żappki, w środku CR2032) przyklejony płasko
+do dachu auta daje trybowi kot zmysł dotyku:
+
+- **Jego przycisk włącza tryb kot.** Śpiący kapsel ogłasza się dopiero po naciśnięciu, więc
+  HA traktuje „ogłoszenia po ciszy” jako naciśnięcie. W trakcie trybu kot dioda wolno miga,
+  a naciśnięcie kończy sesję.
+- **Zderzenie ze ścianą:** auto hamuje, cofa ze skrętem i odjeżdża w drugą stronę. Kolejne
+  uderzenie w ciągu 6 s znaczy, że skręt był za słaby: następna ucieczka jest dłuższa
+  i szybsza (3 poziomy).
+- **Przewrócone albo spada:** silnik staje od razu; po 10 s na boku sesja się kończy.
+- **Bateria** kapsla, mierzona w spoczynku po każdej sesji.
+
+Ustawienie: naciśnij kapsel, potem w aucie *Konfiguruj* → **Triki na aucie** → wybierz go.
+Nie dodawaj tego samego kapsla do integracji
+[Żabka Triki](https://github.com/elenium3/ha-triki): trzymałaby go połączonego.
+
+| encja (urządzenie „Triki”) | co robi |
+|---|---|
+| Czuwa | kapsel się ogłasza albo jest połączony (śpi ~3 min po naciśnięciu albo sesji) |
+| Stan | śpi / czuwa / łączenie / mierzy (atrybuty `last_error`, `in_session`) |
+| Bateria (%) | w spoczynku po każdej sesji; wymień ogniwo poniżej ~30% (słabe potrafi zawiesić kapsel) |
+| Przycisk (zdarzenie) | `wake` (naciśnięcie obudziło kapsel), `press` (w trakcie trybu kot) |
+| Uderzenie (zdarzenie) | `wall` (`force_g`, `vector`), `tipped`, `upright` |
+| Zderzenia, Najmocniejsze zderzenie | z bieżącej albo ostatniej sesji |
+| Przycisk steruje trybem kot | włączone: naciśnięcie włącza tryb kot, naciśnięcie w trakcie go kończy |
+| Ucieczka po zderzeniu | wyłączone: zderzenia są tylko liczone |
+| Próg zderzenia | domyślnie 4,5 g: przyspieszenie w poziomie, od którego liczy się uderzenie |
+| Szczyty powyżej 2 g | diagnostyka: każdy szczyt w sesji, do strojenia progu |
+
+Ograniczenia (firmware 3.2.1-A): budzi tylko przycisk, ruch nie; przez ~3 min po
+naciśnięciu albo sesji kapsel się ogłasza, więc drugiego naciśnięcia w tym czasie nie widać.
+Gdy kapsel śpi albo nie odpowiada, tryb kot jeździ jak dawniej, bez wykrywania zderzeń.
+Pomiary i projekt: [triki-wyniki.md](research/triki-wyniki.md),
+[triki-integracja.md](research/triki-integracja.md).
+
 ## Automatyzacje
 
 Kot pacnął czujnik drgań (np. Aqara Vibration Sensor na drapaku):

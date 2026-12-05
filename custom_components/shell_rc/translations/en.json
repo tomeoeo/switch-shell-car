@@ -22,9 +22,10 @@
     "step": {
       "init": {
         "data": {
-          "battery_interval": "Battery check interval (minutes, 0 = off)"
+          "battery_interval": "Battery check interval (minutes, 0 = off)",
+          "triki_address": "Triki on the car"
         },
-        "description": "Every interval Home Assistant connects briefly to read the battery (only while the car is visible)."
+        "description": "Every interval Home Assistant connects briefly to read the battery (only while the car is visible). Triki: a Zabka Triki cap glued to the car (wall hits, its button starts cat mode). Press the cap so it shows up in the list; it must not be added to the Zabka Triki integration."
       }
     }
   },
@@ -52,6 +53,27 @@
           "unreachable": "Unreachable",
           "error": "Error"
         }
+      },
+      "triki_state": {
+        "name": "State",
+        "state": {
+          "asleep": "Asleep",
+          "awake": "Awake",
+          "connected": "Connecting",
+          "streaming": "Measuring"
+        }
+      },
+      "triki_battery": {
+        "name": "Battery"
+      },
+      "triki_walls": {
+        "name": "Wall hits"
+      },
+      "triki_strongest": {
+        "name": "Strongest hit"
+      },
+      "triki_peaks": {
+        "name": "Peaks above 2 g"
       }
     },
     "binary_sensor": {
@@ -64,6 +86,9 @@
       },
       "connected": {
         "name": "Connected"
+      },
+      "triki_awake": {
+        "name": "Awake"
       }
     },
     "switch": {
@@ -72,6 +97,12 @@
       },
       "lights": {
         "name": "Lights"
+      },
+      "triki_button_cat": {
+        "name": "Button controls cat mode"
+      },
+      "triki_react": {
+        "name": "Escape after a wall hit"
       }
     },
     "button": {
@@ -91,6 +122,34 @@
       },
       "cat_max": {
         "name": "Cat mode maximum speed"
+      },
+      "triki_threshold": {
+        "name": "Wall hit threshold"
+      }
+    },
+    "event": {
+      "triki_button": {
+        "name": "Button",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "wake": "Woke up",
+              "press": "Pressed"
+            }
+          }
+        }
+      },
+      "triki_impact": {
+        "name": "Impact",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "wall": "Wall",
+              "tipped": "Tipped over",
+              "upright": "Back on wheels"
+            }
+          }
+        }
       }
     }
   }

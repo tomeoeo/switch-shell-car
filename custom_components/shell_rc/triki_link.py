@@ -1,0 +1,406 @@
+"""The Triki cap on the car: wake-up (= its button), session link, battery, LED.
+
+Measured on firmware 3.2.1-A (docs/research/triki-wyniki.md):
+- a sleeping cap does not advertise; only its button wakes it;
+- awake, it advertises the same payload for ~180 s, then sleeps;
+- connected without a stream it drops the link after ~180 s; a stream keeps it;
+- after a disconnect it advertises again ~3 s later and sleeps ~177 s later.
+
+Home Assistant calls advertisement callbacks only when the advertised data
+changes, which never happens here, so the last advertisement time is polled.
+Timings that keep false wake-ups away come from github.com/elenium3/ha-triki.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from datetime import datetime, timedelta
+import logging
+import math
+import time
+
+from bleak import BleakClient
+from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
+
+from homeassistant.components import bluetooth
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.util import dt as dt_util
+
+from .triki import (
+    BATTERY_LEVEL_UUID,
+    CTRL_UUID,
+    FIRMWARE_UUID,
+    LED_OFF,
+    LED_ON,
+    NUS_RX_UUID,
+    NUS_TX_UUID,
+    RATE_HZ,
+    STOP,
+    FrameParser,
+    ImpactDetector,
+    TrikiEvent,
+    is_triki_name,
+    start_command,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+STATE_ASLEEP = "asleep"
+STATE_AWAKE = "awake"
+STATE_CONNECTED = "connected"
+STATE_STREAMING = "streaming"
+STATES = [STATE_ASLEEP, STATE_AWAKE, STATE_CONNECTED, STATE_STREAMING]
+
+POLL_S = 1.0
+FRESH_S = 5.0  # an advert this fresh: awake right now (connectable)
+SLEEP_GAP_S = 15.0  # this long without adverts...
+DOZE_MIN_S = 165.0  # ...and at least this long after waking: asleep (sooner = missed adverts)
+STREAM_WATCHDOG_S = 3.0  # it can accept the link and still not stream
+STOP_TIMEOUT_S = 2.0
+LED_TIMEOUT_S = 2.0
+BATTERY_WAIT_S = 10.0  # it re-measures only after STOP and pushes the value
+BATTERY_SETTLE_S = 3.0  # the first value after STOP can still be the loaded one
+BLINK_ON_S = 0.5
+BLINK_OFF_S = 1.5
+MAX_RECONNECTS = 3
+RECONNECT_WAIT_S = 15.0
+DUP_S = 0.003  # identical chunks closer than this are one notification (seen via proxies)
+
+
+class TrikiUnavailable(Exception):
+    """The cap is asleep, out of range or would not stream."""
+
+
+def advert_age(info_time: float, mono: float) -> float:
+    """Seconds since an advert; service_info.time is monotonic (wall-clock accepted too)."""
+    age = time.time() - info_time if info_time > mono + 1e6 else mono - info_time
+    return max(0.0, age)
+
+
+class TrikiLink:
+    """One cap, owned by one car entry."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        address: str,
+        on_change: Callable[[], None],
+        on_wake: Callable[[], None],
+    ) -> None:
+        self.hass = hass
+        self.address = address
+        self.name = "Triki"
+        self._on_change = on_change
+        self._on_wake = on_wake
+        self.state = STATE_ASLEEP
+        self.rssi: int | None = None
+        self.battery: int | None = None
+        self.battery_checked: datetime | None = None
+        self.firmware: str | None = None
+        self.detector: ImpactDetector | None = None
+        self.last_error: str | None = None
+        self.reconnects = 0
+        self._known = False
+        self._last_heard: float | None = None
+        self._awake_since = -math.inf
+        self._client: BleakClient | None = None
+        self._session = False
+        self._parser = FrameParser()
+        self._first_frame = asyncio.Event()
+        self._on_event: Callable[[TrikiEvent], None] | None = None
+        self._moving: Callable[[], bool] = lambda: False
+        self._has_battery = False
+        self._stopped = False
+        self._battery_after_stop: int | None = None
+        self._battery_after_stop_at = 0.0
+        self._last_chunk = b""
+        self._last_chunk_at = 0.0
+        self._unsubs: list[CALLBACK_TYPE] = []
+        self._tasks: set[asyncio.Task] = set()
+        self._blink: asyncio.Task | None = None
+
+    # ------------------------------------------------------------------ wake-up
+
+    async def async_start(self) -> None:
+        self._unsubs.append(async_track_time_interval(self.hass, self._poll, timedelta(seconds=POLL_S)))
+        self._poll()
+
+    async def async_stop(self) -> None:
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()
+        self._session = False
+        for task in list(self._tasks):
+            task.cancel()
+        if self._blink is not None:
+            self._blink.cancel()
+        client = self._client
+        if client is not None:
+            try:
+                await asyncio.wait_for(client.write_gatt_char(NUS_RX_UUID, STOP, response=False), STOP_TIMEOUT_S)
+            except Exception:  # noqa: BLE001 - shutting down
+                pass
+            await self._drop(client)
+
+    def _age(self) -> float:
+        return math.inf if self._last_heard is None else time.monotonic() - self._last_heard
+
+    @callback
+    def _refresh(self) -> None:
+        info = bluetooth.async_last_service_info(self.hass, self.address, connectable=False)
+        if info is None or (info.rssi is not None and info.rssi <= -127):  # stale cache entries
+            return
+        if is_triki_name(info.name):
+            self.name = info.name
+        mono = time.monotonic()
+        heard = mono - advert_age(info.time, mono)
+        if self._last_heard is None or heard > self._last_heard:
+            self._last_heard = heard
+            self.rssi = info.rssi
+
+    @callback
+    def _poll(self, _now: datetime | None = None) -> None:
+        self._refresh()
+        if self.state in (STATE_CONNECTED, STATE_STREAMING):
+            return
+        age = self._age()
+        before = self.state
+        woke = False
+        if not self._known:
+            # Unknown history (HA just started): never a press.
+            self._known = True
+            self.state = STATE_AWAKE if age <= SLEEP_GAP_S else STATE_ASLEEP
+        elif self.state == STATE_ASLEEP and age <= FRESH_S:
+            self.state = STATE_AWAKE
+            self._awake_since = time.monotonic()
+            woke = True
+        elif (
+            self.state == STATE_AWAKE
+            and age > SLEEP_GAP_S
+            and time.monotonic() - self._awake_since >= DOZE_MIN_S
+        ):
+            self.state = STATE_ASLEEP
+        if self.state != before:
+            _LOGGER.debug("%s: %s -> %s (advert age %.1f s)", self.name, before, self.state, age)
+            self._on_change()
+        if woke:
+            _LOGGER.info("%s: woken up (button)", self.name)
+            self._on_wake()
+
+    def awake_now(self) -> bool:
+        self._refresh()
+        return self.state == STATE_AWAKE and self._age() <= FRESH_S
+
+    # ------------------------------------------------------------------ session
+
+    @property
+    def streaming(self) -> bool:
+        return self.state == STATE_STREAMING
+
+    async def async_open(
+        self,
+        on_event: Callable[[TrikiEvent], None],
+        moving: Callable[[], bool],
+        threshold_g: float,
+    ) -> None:
+        """Connect and start the stream; raises TrikiUnavailable (or BLE errors)."""
+        if not self.awake_now():
+            raise TrikiUnavailable("Triki spi (nacisnij przycisk)")
+        self._session = True
+        self.reconnects = 0
+        self.last_error = None
+        self._on_event = on_event
+        self._moving = moving
+        self.detector = ImpactDetector(threshold_g)
+        try:
+            await self._connect_and_stream()
+        except BaseException:
+            self._session = False
+            raise
+        self._blink = self.hass.async_create_background_task(self._blink_loop(), f"shell_rc triki led {self.address}")
+
+    async def _connect_and_stream(self) -> None:
+        device = bluetooth.async_ble_device_from_address(self.hass, self.address, connectable=True)
+        if device is None:
+            raise TrikiUnavailable("Triki niewidoczny")
+        self.state = STATE_CONNECTED
+        self._on_change()
+        try:
+            client = await establish_connection(
+                BleakClientWithServiceCache,
+                device,
+                self.name,
+                disconnected_callback=self._on_disconnect,
+                max_attempts=2,
+            )
+        except BaseException:
+            self._set_awake()
+            raise
+        self._client = client
+        try:
+            services = client.services
+            if services.get_characteristic(NUS_RX_UUID) is None or services.get_characteristic(NUS_TX_UUID) is None:
+                try:
+                    await client.clear_cache()
+                except Exception:  # noqa: BLE001
+                    pass
+                raise TrikiUnavailable("Triki: niepelna lista uslug BLE")
+            if self.firmware is None and services.get_characteristic(FIRMWARE_UUID) is not None:
+                try:
+                    self.firmware = bytes(await client.read_gatt_char(FIRMWARE_UUID)).decode(errors="replace")
+                except Exception:  # noqa: BLE001 - nice to have
+                    pass
+            self._parser = FrameParser()
+            self._first_frame = asyncio.Event()
+            self._stopped = False
+            self._battery_after_stop = None
+            await client.start_notify(NUS_TX_UUID, self._on_data)
+            self._has_battery = services.get_characteristic(BATTERY_LEVEL_UUID) is not None
+            if self._has_battery:
+                try:
+                    await client.start_notify(BATTERY_LEVEL_UUID, self._on_battery)
+                except Exception:  # noqa: BLE001 - the battery is optional
+                    self._has_battery = False
+            await client.write_gatt_char(NUS_RX_UUID, start_command(RATE_HZ), response=False)
+            try:
+                await asyncio.wait_for(self._first_frame.wait(), STREAM_WATCHDOG_S)
+            except TimeoutError as err:
+                raise TrikiUnavailable("Triki nie wysyla danych") from err
+        except BaseException:
+            await self._drop(client)
+            raise
+        self.state = STATE_STREAMING
+        self._on_change()
+
+    async def async_close(self) -> None:
+        """STOP, wait for the resting battery value, disconnect. Always lets go."""
+        self._session = False
+        if self._blink is not None:
+            self._blink.cancel()
+            self._blink = None
+        for task in list(self._tasks):
+            task.cancel()
+        client = self._client
+        if client is None:
+            return
+        try:
+            if client.is_connected:
+                try:
+                    await asyncio.wait_for(client.write_gatt_char(CTRL_UUID, LED_OFF, response=True), LED_TIMEOUT_S)
+                except Exception:  # noqa: BLE001 - cosmetic
+                    pass
+                await asyncio.wait_for(client.write_gatt_char(NUS_RX_UUID, STOP, response=False), STOP_TIMEOUT_S)
+                self._stopped = True
+                if self._has_battery:
+                    await self._wait_battery(client)
+        except Exception as err:  # noqa: BLE001 - best effort, the cap sleeps on its own
+            _LOGGER.debug("%s: close: %s", self.name, err)
+        finally:
+            await self._drop(client)
+
+    async def _wait_battery(self, client: BleakClient) -> None:
+        deadline = time.monotonic() + BATTERY_WAIT_S
+        while time.monotonic() < deadline and client.is_connected:
+            if (
+                self._battery_after_stop is not None
+                and time.monotonic() - self._battery_after_stop_at >= BATTERY_SETTLE_S
+            ):
+                break
+            await asyncio.sleep(0.2)
+        if self._battery_after_stop is not None:
+            self.battery = self._battery_after_stop
+            self.battery_checked = dt_util.utcnow()
+            _LOGGER.debug("%s: battery %s%%", self.name, self.battery)
+
+    async def _drop(self, client: BleakClient) -> None:
+        self._client = None  # the disconnect callback ignores clients we let go
+        try:
+            await client.disconnect()
+        except Exception:  # noqa: BLE001
+            pass
+        self._set_awake()
+
+    def _set_awake(self) -> None:
+        # After a link it advertises again for ~180 s: that is not a press.
+        self.state = STATE_AWAKE
+        self._awake_since = time.monotonic()
+        self._on_change()
+
+    @callback
+    def _on_disconnect(self, client: BleakClient) -> None:
+        if client is not self._client:
+            return
+        self._client = None
+        self._set_awake()
+        if self._session and self.reconnects < MAX_RECONNECTS:
+            self.reconnects += 1
+            _LOGGER.info("%s: link lost during the session, reconnecting (%s)", self.name, self.reconnects)
+            task = self.hass.async_create_background_task(self._reconnect(), f"shell_rc triki reconnect {self.address}")
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+
+    async def _reconnect(self) -> None:
+        deadline = time.monotonic() + RECONNECT_WAIT_S
+        while self._session and time.monotonic() < deadline:
+            if self.awake_now():
+                try:
+                    await self._connect_and_stream()
+                    return
+                except Exception as err:  # noqa: BLE001
+                    self.last_error = str(err) or type(err).__name__
+                    _LOGGER.info("%s: reconnect failed: %s", self.name, self.last_error)
+                    return
+            await asyncio.sleep(0.5)
+
+    # ------------------------------------------------------------------ data
+
+    def _on_data(self, _sender, data: bytearray) -> None:
+        now = time.monotonic()
+        chunk = bytes(data)
+        if chunk == self._last_chunk and now - self._last_chunk_at < DUP_S:
+            return
+        self._last_chunk, self._last_chunk_at = chunk, now
+        samples = self._parser.push(chunk)
+        if self._parser.frames and not self._first_frame.is_set():
+            self._first_frame.set()
+        detector = self.detector
+        if detector is None or not samples:
+            return
+        events: list[TrikiEvent] = []
+        for s in samples:
+            events.extend(detector.feed(s, self._moving()))
+        if events and self._on_event is not None:
+            on_event = self._on_event
+            for ev in events:
+                self.hass.loop.call_soon_threadsafe(on_event, ev)
+
+    def _on_battery(self, _sender, data: bytearray) -> None:
+        # While streaming it reports a loaded figure (27% against 82% at rest).
+        if not self._stopped or not data:
+            return
+        self._battery_after_stop = data[0]
+        self._battery_after_stop_at = time.monotonic()
+
+    async def _blink_loop(self) -> None:
+        """Slow blink while cat mode runs, so you can see the session is on."""
+        failures = 0
+        while self._session:
+            client = self._client
+            if client is None or not self.streaming:
+                await asyncio.sleep(0.5)
+                continue
+            try:
+                await asyncio.wait_for(client.write_gatt_char(CTRL_UUID, LED_ON, response=True), LED_TIMEOUT_S)
+                await asyncio.sleep(BLINK_ON_S)
+                await asyncio.wait_for(client.write_gatt_char(CTRL_UUID, LED_OFF, response=True), LED_TIMEOUT_S)
+                failures = 0
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:  # noqa: BLE001 - writes fail now and then on a fresh link
+                failures += 1
+                _LOGGER.debug("%s: LED write failed (%s)", self.name, err)
+                if failures >= 3:
+                    return
+            await asyncio.sleep(BLINK_OFF_S)

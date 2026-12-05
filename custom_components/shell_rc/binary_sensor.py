@@ -9,14 +9,18 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import ShellRcConfigEntry
 from .car import ShellRcCar
-from .entity import ShellRcEntity
+from .entity import ShellRcEntity, TrikiEntity
+from .triki_link import STATE_ASLEEP
 
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: ShellRcConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
     car = entry.runtime_data
-    async_add_entities([VisibleSensor(car), ConnectedSensor(car)])
+    entities: list[BinarySensorEntity] = [VisibleSensor(car), ConnectedSensor(car)]
+    if car.triki is not None:
+        entities.append(TrikiAwakeSensor(car))
+    async_add_entities(entities)
 
 
 class VisibleSensor(ShellRcEntity, BinarySensorEntity):
@@ -43,3 +47,14 @@ class ConnectedSensor(ShellRcEntity, BinarySensorEntity):
     @property
     def is_on(self) -> bool:
         return self.car.connected
+
+
+class TrikiAwakeSensor(TrikiEntity, BinarySensorEntity):
+    """On while the cap is awake (advertising or connected); a press wakes it."""
+
+    def __init__(self, car: ShellRcCar) -> None:
+        super().__init__(car, "triki_awake")
+
+    @property
+    def is_on(self) -> bool:
+        return self.triki.state != STATE_ASLEEP

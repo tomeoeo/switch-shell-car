@@ -1,0 +1,322 @@
+"""Triki on the car inside Home Assistant, with fake BLE clients (no radio)."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
+
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.shell_rc import car as car_mod, triki_link
+from custom_components.shell_rc.const import CONF_ADDRESS, CONF_TRIKI, DOMAIN
+from custom_components.shell_rc.protocol import Codec
+from custom_components.shell_rc.triki import (
+    BATTERY_LEVEL_UUID,
+    CTRL_UUID,
+    FIRMWARE_UUID,
+    LED_OFF,
+    LED_ON,
+    NUS_RX_UUID,
+    NUS_TX_UUID,
+    STOP,
+    start_command,
+)
+
+from test_integration import ADDRESS, FakeClient
+from test_triki import chunks, frame
+
+TRIKI = "D1:22:33:44:55:66"
+
+
+def _state(hass: HomeAssistant, domain: str, key: str):
+    """Triki entities are keyed by the cap's address."""
+    entity_id = er.async_get(hass).async_get_entity_id(domain, DOMAIN, f"{TRIKI}_{key}")
+    assert entity_id, f"no {domain} with key {key}"
+    state = hass.states.get(entity_id)
+    assert state is not None
+    return state
+
+
+class FakeServices:
+    def __init__(self, uuids) -> None:
+        self._uuids = set(uuids)
+
+    def get_characteristic(self, uuid):
+        return object() if uuid in self._uuids else None
+
+
+class FakeTriki:
+    """Streams still frames after START, a resting battery value after STOP."""
+
+    def __init__(self, stream: bool = True) -> None:
+        self.services = FakeServices([NUS_RX_UUID, NUS_TX_UUID, CTRL_UUID, BATTERY_LEVEL_UUID, FIRMWARE_UUID])
+        self.writes: list[tuple[str, bytes]] = []
+        self.notify: dict[str, object] = {}
+        self.is_connected = True
+        self.disconnected = False
+        self._stream = stream
+
+    async def clear_cache(self):
+        return True
+
+    async def read_gatt_char(self, uuid):
+        assert uuid == FIRMWARE_UUID
+        return bytearray(b"3.2.1-A")
+
+    async def start_notify(self, uuid, cb):
+        self.notify[uuid] = cb
+
+    async def write_gatt_char(self, uuid, data, response=None):
+        data = bytes(data)
+        self.writes.append((uuid, data))
+        loop = asyncio.get_running_loop()
+        if uuid == NUS_RX_UUID and data == start_command(208) and self._stream:
+            loop.call_later(0.01, self.push, [frame()] * 140)  # 20 skipped + calibration
+        if uuid == NUS_RX_UUID and data == STOP:
+            # first the loaded figure, then the resting one
+            loop.call_later(0.01, self.notify[BATTERY_LEVEL_UUID], None, bytearray([27]))
+            loop.call_later(0.03, self.notify[BATTERY_LEVEL_UUID], None, bytearray([82]))
+
+    def push(self, frames: list[bytes]) -> None:
+        for c in chunks(b"".join(frames)):
+            self.notify[NUS_TX_UUID](None, bytearray(c))
+
+    async def disconnect(self):
+        self.is_connected = False
+        self.disconnected = True
+
+    def rx(self) -> list[bytes]:
+        return [d for u, d in self.writes if u == NUS_RX_UUID]
+
+    def led(self) -> list[bytes]:
+        return [d for u, d in self.writes if u == CTRL_UUID]
+
+
+class Adverts:
+    """What HA's advertisement history says about the cap (None = never heard)."""
+
+    def __init__(self) -> None:
+        self.triki_time: float | None = None
+
+    def last_service_info(self, hass, address, connectable=True):
+        if address == TRIKI and self.triki_time is not None:
+            return SimpleNamespace(time=self.triki_time, rssi=-60, name="Triki 1234567890")
+        return None
+
+    def fresh(self) -> None:
+        self.triki_time = time.monotonic()
+
+
+@pytest.fixture(autouse=True)
+def fast(enable_custom_integrations):
+    with (
+        patch.object(car_mod, "FRAME_INTERVAL_S", 0.01),
+        patch.object(car_mod, "TRIKI_CALIBRATION_S", 0.05),
+        patch.object(triki_link, "BATTERY_SETTLE_S", 0.1),
+        patch.object(triki_link, "BATTERY_WAIT_S", 1.0),
+        patch.object(triki_link, "BLINK_ON_S", 0.02),
+        patch.object(triki_link, "BLINK_OFF_S", 0.02),
+        patch.object(triki_link, "STREAM_WATCHDOG_S", 0.3),
+    ):
+        yield
+
+
+async def _setup(hass: HomeAssistant, car: FakeClient, triki: FakeTriki | None, adverts: Adverts):
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="QCAR-B5FDA2",
+        data={CONF_ADDRESS: ADDRESS},
+        options={CONF_TRIKI: TRIKI},
+        unique_id=ADDRESS,
+    )
+    entry.add_to_hass(hass)
+    devices = {ADDRESS: SimpleNamespace(address=ADDRESS), TRIKI: SimpleNamespace(address=TRIKI)}
+
+    async def fake_connect(_cls, device, *args, **kwargs):
+        if device.address == TRIKI:
+            if triki is None:
+                raise car_mod.CarUnreachable("no triki")
+            return triki
+        return car
+
+    patches = [
+        patch.object(car_mod, "establish_connection", side_effect=fake_connect),
+        patch.object(triki_link, "establish_connection", side_effect=fake_connect),
+        patch.object(
+            car_mod.bluetooth, "async_ble_device_from_address", side_effect=lambda h, a, connectable=True: devices[a]
+        ),
+        patch.object(car_mod.bluetooth, "async_last_service_info", side_effect=adverts.last_service_info),
+    ]
+    for p in patches:
+        p.start()
+        entry.async_on_unload(p.stop)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def _until(cond, timeout: float = 3.0) -> None:
+    end = time.monotonic() + timeout
+    while not cond():
+        assert time.monotonic() < end, "timed out"
+        await asyncio.sleep(0.01)
+
+
+def _plain(car: FakeClient) -> list[bytes]:
+    codec = Codec()
+    return [codec.decrypt(w) for w in car.writes]
+
+
+async def test_press_starts_cat_with_blinking_and_stops(hass: HomeAssistant, mock_bluetooth) -> None:
+    car_client, triki = FakeClient(), FakeTriki()
+    adverts = Adverts()
+    entry = await _setup(hass, car_client, triki, adverts)
+    car = entry.runtime_data
+    link = car.triki
+    assert _state(hass, "sensor", "triki_state").state == "asleep"
+
+    adverts.fresh()  # a press woke it
+    link._poll()
+    await _until(lambda: car.triki_in_session)
+    assert car.cat_active and link.state == "streaming"
+    assert _state(hass, "event", "triki_button").attributes["event_type"] == "wake"
+    assert triki.rx() == [start_command(208)]
+    await _until(lambda: LED_ON in triki.led() and LED_OFF in triki.led())  # slow blink
+
+    # A press during the session ends it.
+    triki.push([frame(button=True)] * 3 + [frame()] * 3)
+    await _until(lambda: not car.cat_active)
+    await _until(lambda: triki.disconnected)
+    await hass.async_block_till_done()
+    assert triki.rx()[-1] == STOP
+    assert triki.led()[-1] == LED_OFF
+    assert car_client.disconnected
+    assert _state(hass, "event", "triki_button").attributes["event_type"] == "press"
+    assert _state(hass, "sensor", "triki_battery").state == "82"  # the resting value
+    assert link.firmware == "3.2.1-A"
+
+    # Adverts right after our own session are not a press.
+    adverts.fresh()
+    link._poll()
+    await hass.async_block_till_done()
+    assert not car.cat_active and link.state == "awake"
+
+
+async def test_wall_hit_escape(hass: HomeAssistant, mock_bluetooth) -> None:
+    car_client, triki = FakeClient(), FakeTriki()
+    adverts = Adverts()
+    adverts.fresh()
+    entry = await _setup(hass, car_client, triki, adverts)
+    car = entry.runtime_data
+    car._moving = lambda: True  # the autopilot may be pausing right now
+    car.async_start_cat(30)
+    await _until(lambda: car._reflex is not None and car.triki.detector.calibration.done)
+    triki.push([frame(ax=-9.0)] * 3 + [frame()] * 10)
+    await _until(lambda: car._reflex.escapes == 1)
+    await asyncio.sleep(0.4)  # brake + part of the reverse
+    reflex = car._reflex
+    await car.async_stop_cat()
+    await hass.async_block_till_done()
+    assert reflex.escapes == 1
+    assert any(p[5] == 1 and p[9] >= 50 for p in _plain(car_client))  # reversing at escape speed
+    assert _state(hass, "sensor", "triki_walls").state == "1"
+    assert _state(hass, "sensor", "triki_strongest").state == "9.0"
+    impact = _state(hass, "event", "triki_impact")
+    assert impact.attributes["event_type"] == "wall" and impact.attributes["force_g"] == 9.0
+
+
+async def test_cat_without_triki_when_asleep(hass: HomeAssistant, mock_bluetooth) -> None:
+    car_client, triki = FakeClient(), FakeTriki()
+    entry = await _setup(hass, car_client, triki, Adverts())
+    car = entry.runtime_data
+    car.async_start_cat(30)
+    await asyncio.sleep(0.2)
+    assert car.cat_active and not car.triki_in_session
+    await car.async_stop_cat()
+    await hass.async_block_till_done()
+    assert triki.writes == []
+    assert "spi" in car.triki.last_error
+    assert car_client.disconnected
+
+
+async def test_cat_goes_on_when_triki_does_not_stream(hass: HomeAssistant, mock_bluetooth) -> None:
+    car_client, triki = FakeClient(), FakeTriki(stream=False)
+    adverts = Adverts()
+    adverts.fresh()
+    entry = await _setup(hass, car_client, triki, adverts)
+    car = entry.runtime_data
+    car.async_start_cat(30)
+    await _until(lambda: triki.disconnected)
+    assert car.cat_active and not car.triki_in_session
+    await car.async_stop_cat()
+    await hass.async_block_till_done()
+    assert car_client.disconnected
+
+
+async def test_button_setting_off(hass: HomeAssistant, mock_bluetooth) -> None:
+    car_client, triki = FakeClient(), FakeTriki()
+    adverts = Adverts()
+    entry = await _setup(hass, car_client, triki, adverts)
+    car = entry.runtime_data
+    await hass.services.async_call(
+        "switch", "turn_off", {"entity_id": _state(hass, "switch", "triki_button_cat").entity_id}, blocking=True
+    )
+    adverts.fresh()
+    car.triki._poll()
+    await hass.async_block_till_done()
+    assert not car.cat_active
+    assert _state(hass, "event", "triki_button").attributes["event_type"] == "wake"
+    assert _state(hass, "binary_sensor", "triki_awake").state == "on"
+
+
+async def test_wake_detection_timing(hass: HomeAssistant, mock_bluetooth) -> None:
+    adverts = Adverts()
+    entry = await _setup(hass, FakeClient(), FakeTriki(), adverts)
+    link = entry.runtime_data.triki
+    with patch.object(link, "_on_wake") as woke:
+        adverts.triki_time = time.monotonic() - 30  # heard long ago: asleep
+        link._poll()
+        assert link.state == "asleep"
+        adverts.fresh()
+        link._poll()
+        assert link.state == "awake" and woke.call_count == 1
+        # 20 s of silence shortly after waking: missed adverts, not sleep.
+        adverts.triki_time -= 20
+        link._last_heard -= 20
+        link._awake_since -= 20
+        link._poll()
+        assert link.state == "awake"
+        link._awake_since -= 180  # the same silence 3 min after waking: asleep
+        link._poll()
+        assert link.state == "asleep"
+        adverts.fresh()
+        link._poll()
+        assert woke.call_count == 2
+
+
+async def test_options_list_triki_caps(hass: HomeAssistant, mock_bluetooth) -> None:
+    entry = MockConfigEntry(domain=DOMAIN, title="QCAR-B5FDA2", data={CONF_ADDRESS: ADDRESS}, unique_id=ADDRESS)
+    entry.add_to_hass(hass)
+    seen = [
+        SimpleNamespace(name="Triki 1234567890", address=TRIKI),
+        SimpleNamespace(name=None, address=ADDRESS),
+    ]
+    with (
+        patch("custom_components.shell_rc.async_setup_entry", return_value=True),
+        patch("custom_components.shell_rc.config_flow.async_discovered_service_info", return_value=seen),
+    ):
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        schema = result["data_schema"].schema
+        choices = next(v.container for k, v in schema.items() if k == CONF_TRIKI)
+        assert set(choices) == {"none", TRIKI}
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {"battery_interval": 30, CONF_TRIKI: TRIKI}
+        )
+    assert entry.options[CONF_TRIKI] == TRIKI

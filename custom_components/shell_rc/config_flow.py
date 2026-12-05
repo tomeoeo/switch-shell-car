@@ -10,8 +10,11 @@ from homeassistant.components.bluetooth import BluetoothServiceInfoBleak, async_
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import callback
 
-from .const import CONF_ADDRESS, CONF_BATTERY_INTERVAL, DEFAULT_BATTERY_INTERVAL, DOMAIN
+from .const import CONF_ADDRESS, CONF_BATTERY_INTERVAL, CONF_TRIKI, DEFAULT_BATTERY_INTERVAL, DOMAIN, TRIKI_NONE
 from .protocol import MANUFACTURER_ID
+from .triki import is_triki_name
+
+HA_TRIKI_DOMAIN = "triki"  # github.com/elenium3/ha-triki: it would keep the cap connected
 
 
 def is_shell_car(info: BluetoothServiceInfoBleak) -> bool:
@@ -79,10 +82,30 @@ class ShellRcOptionsFlow(OptionsFlow):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
             return self.async_create_entry(data=user_input)
-        current = self.config_entry.options.get(CONF_BATTERY_INTERVAL, DEFAULT_BATTERY_INTERVAL)
+        options = self.config_entry.options
+        interval = options.get(CONF_BATTERY_INTERVAL, DEFAULT_BATTERY_INTERVAL)
+        triki = options.get(CONF_TRIKI, TRIKI_NONE)
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
-                {vol.Required(CONF_BATTERY_INTERVAL, default=current): vol.All(int, vol.Range(min=0, max=1440))}
+                {
+                    vol.Required(CONF_BATTERY_INTERVAL, default=interval): vol.All(int, vol.Range(min=0, max=1440)),
+                    vol.Required(CONF_TRIKI, default=triki): vol.In(self._triki_choices(triki)),
+                }
             ),
         )
+
+    def _triki_choices(self, current: str) -> dict[str, str]:
+        """Caps seen nearby (press one to wake it). The current choice stays listed."""
+        taken = {e.unique_id for e in self.hass.config_entries.async_entries(HA_TRIKI_DOMAIN)}
+        choices = {TRIKI_NONE: "-"}
+        for info in async_discovered_service_info(self.hass, connectable=False):
+            if not is_triki_name(info.name) or info.address in choices:
+                continue
+            label = f"{info.name} ({info.address})"
+            if info.address in taken:
+                label += " [ha-triki]"
+            choices[info.address] = label
+        if current not in choices:
+            choices[current] = current
+        return choices
