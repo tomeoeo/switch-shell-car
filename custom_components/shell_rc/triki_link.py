@@ -6,6 +6,9 @@ Measured on firmware 3.2.1-A (docs/research/triki-wyniki.md):
 - connected without a stream it drops the link after ~180 s; a stream keeps it;
 - after a disconnect it advertises again ~3 s later and sleeps ~177 s later.
 
+So a press is seen only while the cap sleeps. After a session the link is kept
+for a while instead (listening), so the next press is read from the stream.
+
 Home Assistant calls advertisement callbacks only when the advertised data
 changes, which never happens here, so the last advertisement time is polled.
 Timings that keep false wake-ups away come from github.com/elenium3/ha-triki.
@@ -49,14 +52,16 @@ _LOGGER = logging.getLogger(__name__)
 
 STATE_ASLEEP = "asleep"
 STATE_AWAKE = "awake"
+STATE_LISTENING = "listening"  # linked after a session, waiting for a press
 STATE_CONNECTED = "connected"
 STATE_STREAMING = "streaming"
-STATES = [STATE_ASLEEP, STATE_AWAKE, STATE_CONNECTED, STATE_STREAMING]
+STATES = [STATE_ASLEEP, STATE_AWAKE, STATE_LISTENING, STATE_CONNECTED, STATE_STREAMING]
 
 POLL_S = 1.0
 FRESH_S = 5.0  # an advert this fresh: awake right now (connectable)
 SLEEP_GAP_S = 15.0  # this long without adverts...
 DOZE_MIN_S = 165.0  # ...and at least this long after waking: asleep (sooner = missed adverts)
+WAKE_GAP_S = 6.0  # silent from about when it dozes off, then back: pressed again
 STREAM_WATCHDOG_S = 3.0  # it can accept the link and still not stream
 STOP_TIMEOUT_S = 2.0
 LED_TIMEOUT_S = 2.0
@@ -67,6 +72,10 @@ BLINK_OFF_S = 1.5
 MAX_RECONNECTS = 3
 RECONNECT_WAIT_S = 15.0
 DUP_S = 0.003  # identical chunks closer than this are one notification (seen via proxies)
+DEFAULT_LINGER_MIN = 2  # listening for the button after a session
+LISTEN_EVERY_S = 4.0  # while listening: a short LED flash this often
+LISTEN_FLASH_S = 0.15
+PRESS_IGNORE_S = 1.0  # the press that ended the session may still be held
 
 
 class TrikiUnavailable(Exception):
@@ -107,12 +116,16 @@ class TrikiLink:
         self._known = False
         self._last_heard: float | None = None
         self._awake_since = -math.inf
+        self._silence_from: float | None = None  # last advert before a silence that just ended
         self._client: BleakClient | None = None
         self._session = False
         self._parser = FrameParser()
         self._first_frame = asyncio.Event()
         self._on_event: Callable[[TrikiEvent], None] | None = None
-        self._moving: Callable[[], bool] = lambda: False
+        self._drive: Callable[[], tuple[int, int]] = lambda: (0, 0)  # throttle, steer sent to the car
+        self._on_press: Callable[[], None] | None = None
+        self._linger: asyncio.Task | None = None
+        self._listen_since = 0.0
         self._has_battery = False
         self._stopped = False
         self._battery_after_stop: int | None = None
@@ -138,6 +151,9 @@ class TrikiLink:
             task.cancel()
         if self._blink is not None:
             self._blink.cancel()
+        if self._linger is not None:
+            self._linger.cancel()
+            self._linger = None
         client = self._client
         if client is not None:
             try:
@@ -159,6 +175,8 @@ class TrikiLink:
         mono = time.monotonic()
         heard = mono - advert_age(info.time, mono)
         if self._last_heard is None or heard > self._last_heard:
+            if self._last_heard is not None and heard - self._last_heard >= WAKE_GAP_S:
+                self._silence_from = self._last_heard
             self._last_heard = heard
             self.rssi = info.rssi
             self.last_seen = dt_util.utcnow() - timedelta(seconds=mono - heard)
@@ -166,19 +184,26 @@ class TrikiLink:
     @callback
     def _poll(self, _now: datetime | None = None) -> None:
         self._refresh()
-        if self.state in (STATE_CONNECTED, STATE_STREAMING):
+        silence_from, self._silence_from = self._silence_from, None
+        if self.state in (STATE_CONNECTED, STATE_STREAMING, STATE_LISTENING):
             return
         age = self._age()
         before = self.state
         woke = False
         if not self._known:
-            # Unknown history (HA just started): never a press.
+            # Unknown history (HA just started): never a press, and as if just woken.
             self._known = True
             self.state = STATE_AWAKE if age <= SLEEP_GAP_S else STATE_ASLEEP
-        elif self.state == STATE_ASLEEP and age <= FRESH_S:
-            self.state = STATE_AWAKE
             self._awake_since = time.monotonic()
-            self.last_wake = dt_util.utcnow()
+        elif self.state == STATE_ASLEEP and age <= FRESH_S:
+            woke = True
+        elif (
+            self.state == STATE_AWAKE
+            and age <= FRESH_S
+            and silence_from is not None
+            and silence_from - self._awake_since >= DOZE_MIN_S
+        ):
+            # It fell asleep and was pressed again before we called it asleep.
             woke = True
         elif (
             self.state == STATE_AWAKE
@@ -186,7 +211,11 @@ class TrikiLink:
             and time.monotonic() - self._awake_since >= DOZE_MIN_S
         ):
             self.state = STATE_ASLEEP
-        if self.state != before:
+        if woke:
+            self.state = STATE_AWAKE
+            self._awake_since = time.monotonic()
+            self.last_wake = dt_util.utcnow()
+        if self.state != before or woke:
             _LOGGER.debug("%s: %s -> %s (advert age %.1f s)", self.name, before, self.state, age)
             self._on_change()
         if woke:
@@ -206,18 +235,33 @@ class TrikiLink:
     async def async_open(
         self,
         on_event: Callable[[TrikiEvent], None],
-        moving: Callable[[], bool],
+        drive: Callable[[], tuple[int, int]],
         threshold_g: float,
     ) -> None:
-        """Connect and start the stream; raises TrikiUnavailable (or BLE errors)."""
-        if not self.awake_now():
+        """Connect and start the stream (or take over a listening link).
+
+        Raises TrikiUnavailable (or BLE errors).
+        """
+        listening = self.state == STATE_LISTENING and self._client is not None and self._client.is_connected
+        if not listening and not self.awake_now():
             raise TrikiUnavailable("Triki spi (nacisnij przycisk)")
+        if self._linger is not None:
+            self._linger.cancel()
+            self._linger = None
         self._session = True
         self.reconnects = 0
         self.last_error = None
         self._on_event = on_event
-        self._moving = moving
-        self.detector = ImpactDetector(threshold_g)
+        self._on_press = None
+        self._drive = drive
+        self.detector = ImpactDetector(threshold_g, stuck=True)
+        if listening:
+            self.state = STATE_STREAMING
+            self._on_change()
+            self._blink = self.hass.async_create_background_task(
+                self._blink_loop(), f"shell_rc triki led {self.address}"
+            )
+            return
         try:
             await self._connect_and_stream()
         except BaseException:
@@ -278,9 +322,62 @@ class TrikiLink:
         self.state = STATE_STREAMING
         self._on_change()
 
+    async def async_linger(self, seconds: float, on_press: Callable[[], None]) -> None:
+        """After a session: keep the link a while, so a press starts the next one at once.
+
+        Once let go, the cap advertises for ~3 min and a press then can't be seen.
+        Returns at once; the link is closed when the time is up.
+        """
+        client = self._client
+        if seconds <= 0 or client is None or not client.is_connected or self.state != STATE_STREAMING:
+            await self.async_close()
+            return
+        self._session = False
+        if self._blink is not None:
+            self._blink.cancel()
+            self._blink = None
+        self._on_event = None
+        self._on_press = on_press
+        self._listen_since = time.monotonic()
+        self.state = STATE_LISTENING
+        self._on_change()
+        self._linger = self.hass.async_create_background_task(
+            self._listen(seconds), f"shell_rc triki listen {self.address}"
+        )
+
+    async def _listen(self, seconds: float) -> None:
+        """LED off with a short flash every few seconds, then let go."""
+        end = time.monotonic() + seconds
+        await self._led(LED_OFF)
+        while self.state == STATE_LISTENING and (left := end - time.monotonic()) > 0:
+            await asyncio.sleep(min(LISTEN_EVERY_S, left))
+            if self.state == STATE_LISTENING and time.monotonic() < end:
+                await self._led(LED_ON)
+                await asyncio.sleep(LISTEN_FLASH_S)
+                await self._led(LED_OFF)
+        self._linger = None
+        if self.state == STATE_LISTENING:
+            _LOGGER.debug("%s: no press, letting go", self.name)
+            await self.async_close()
+
+    async def _led(self, value: bytes) -> None:
+        client = self._client
+        if client is None:
+            return
+        try:
+            await asyncio.wait_for(client.write_gatt_char(CTRL_UUID, value, response=True), LED_TIMEOUT_S)
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:  # noqa: BLE001 - cosmetic
+            _LOGGER.debug("%s: LED write failed (%s)", self.name, err)
+
     async def async_close(self) -> None:
         """STOP, wait for the resting battery value, disconnect. Always lets go."""
         self._session = False
+        self._on_press = None
+        if self._linger is not None:
+            self._linger.cancel()
+            self._linger = None
         if self._blink is not None:
             self._blink.cancel()
             self._blink = None
@@ -372,13 +469,23 @@ class TrikiLink:
         detector = self.detector
         if detector is None or not samples:
             return
+        throttle, steer = self._drive() if self._session else (0, 0)
         events: list[TrikiEvent] = []
         for s in samples:
-            events.extend(detector.feed(s, self._moving()))
-        if events and self._on_event is not None:
+            events.extend(detector.feed(s, throttle, steer))
+        if not events:
+            return
+        if self._session and self._on_event is not None:
             on_event = self._on_event
             for ev in events:
                 self.hass.loop.call_soon_threadsafe(on_event, ev)
+        elif (
+            self.state == STATE_LISTENING
+            and (on_press := self._on_press) is not None
+            and now - self._listen_since >= PRESS_IGNORE_S
+            and any(ev.kind == "button" for ev in events)
+        ):
+            self.hass.loop.call_soon_threadsafe(on_press)
 
     def _on_battery(self, _sender, data: bytearray) -> None:
         # While streaming it reports a loaded figure (27% against 82% at rest).

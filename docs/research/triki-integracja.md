@@ -193,3 +193,29 @@ Różnice i doprecyzowania względem projektu wyżej, część z
 - Odpytywanie historii ogłoszeń co 1 s to odczyt słownika w pamięci HA: bez radia, bez
   łączenia, bez kosztu dla baterii Triki. Bez niego przycisk nie mógłby startować kota,
   bo wtedy auto nie jest jeszcze połączone.
+
+### Po pierwszych testach (2026-12-06)
+
+Rozładowane ogniwo psuło wszystko; z nowym tryb kot działa, ale przycisk często nie łapał
+startu, a auto potrafiło pchać ścianę bez końca. Zmiany:
+
+- **Czekanie na przycisk po sesji** (domyślnie 2 min, 0–10): po końcu sesji HA nie puszcza
+  Triki, tylko trzyma strumień (stan `listening`, dioda błyska krótko co 4 s). Naciśnięcie
+  widać w strumieniu, więc kot rusza od razu, na tym samym połączeniu (bez nowego START).
+  Naciśnięcie w pierwszej sekundzie się nie liczy (to może być to, które zakończyło sesję).
+  Po czasie: STOP, bateria, rozłączenie i dopiero wtedy ~3 min ślepoty. Koszt: kilka minut
+  strumienia na sesję, mało przy CR2032.
+- **Naciśnięcie tuż po zaśnięciu:** wcześniej HA uznawał sen po 15 s ciszy, więc
+  naciśnięcie w tych 15 s ginęło. Teraz cisza ≥ 6 s, która zaczęła się ≥ 165 s od obudzenia,
+  a po niej ogłoszenia = nowe naciśnięcie.
+- **Utknięcie** (`StuckDetector`, heurystyka do strojenia na nagraniach): okna 0,25 s,
+  liczone po 0,5 s od ruszenia albo zmiany kierunku.
+  - Skręca (koła skręcone ≥ 0,5 s), a obrót wokół pionu < 8 °/s: stoi.
+  - Cisza: kołysanie (żyroskop bez składowej pionowej) i drgania w poziomie (przyspieszenie
+    minus średnia z 0,1 s) poniżej poziomu spoczynku + 30% drogi do poziomu jazdy. Poziomy
+    uczone w sesji: spoczynek z postojów, jazda z okien, w których auto skręcało i się
+    obracało ≥ 16 °/s. Do 4 takich okien cisza się nie liczy.
+  - 0,75 s pchania bez ruchu w jednym kierunku (sumowane przez przerwy autopilota, zerowane
+    oknem z ruchem) = zdarzenie `stuck` i ta sama ucieczka co po zderzeniu, w przeciwną
+    stronę (z eskalacją).
+  - Wyuczone poziomy są w atrybutach „Szczyty powyżej 2 g”, do strojenia progów.

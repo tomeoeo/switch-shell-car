@@ -124,6 +124,9 @@ def fast(enable_custom_integrations):
         patch.object(triki_link, "BLINK_ON_S", 0.02),
         patch.object(triki_link, "BLINK_OFF_S", 0.02),
         patch.object(triki_link, "STREAM_WATCHDOG_S", 0.3),
+        patch.object(triki_link, "PRESS_IGNORE_S", 0.05),
+        patch.object(triki_link, "LISTEN_EVERY_S", 0.05),
+        patch.object(triki_link, "LISTEN_FLASH_S", 0.01),
     ):
         yield
 
@@ -190,15 +193,30 @@ async def test_press_starts_cat_with_blinking_and_stops(hass: HomeAssistant, moc
     assert triki.rx() == [start_command(208)]
     await _until(lambda: LED_ON in triki.led() and LED_OFF in triki.led())  # slow blink
 
-    # A press during the session ends it.
+    # A press during the session ends it; the cap stays linked, listening.
     triki.push([frame(button=True)] * 3 + [frame()] * 3)
     await _until(lambda: not car.cat_active)
+    await _until(lambda: link.state == "listening")
+    assert car_client.disconnected and not triki.disconnected
+    assert _state(hass, "sensor", "triki_state").state == "listening"
+    await _until(lambda: triki.led().count(LED_ON) >= 3)  # short flashes while listening
+
+    # The next press starts cat mode again at once, on the same link.
+    car_client.disconnected, car_client.is_connected = False, True
+    triki.push([frame(button=True)] * 3 + [frame()] * 100)
+    await _until(lambda: car.triki_in_session)
+    assert car.cat_active and link.state == "streaming"
+    assert triki.rx() == [start_command(208)]
+    assert _state(hass, "event", "triki_button").attributes["event_type"] == "press"
+
+    # Stopped from HA this time; nobody presses, so it lets go after the wait.
+    car.triki_linger_min = 0.005  # 0.3 s
+    await car.async_stop_cat()
     await _until(lambda: triki.disconnected)
     await hass.async_block_till_done()
     assert triki.rx()[-1] == STOP
     assert triki.led()[-1] == LED_OFF
     assert car_client.disconnected
-    assert _state(hass, "event", "triki_button").attributes["event_type"] == "press"
     assert _state(hass, "sensor", "triki_battery").state == "82"  # the resting value
     assert link.firmware == "3.2.1-A"
 
@@ -215,7 +233,7 @@ async def test_wall_hit_escape(hass: HomeAssistant, mock_bluetooth) -> None:
     adverts.fresh()
     entry = await _setup(hass, car_client, triki, adverts)
     car = entry.runtime_data
-    car._moving = lambda: True  # the autopilot may be pausing right now
+    car._drive = lambda: (1, 0)  # the autopilot may be pausing right now
     car.async_start_cat(30)
     await _until(lambda: car._reflex is not None and car.triki.detector.calibration.done)
     triki.push([frame(ax=-9.0)] * 3 + [frame()] * 10)
@@ -230,6 +248,26 @@ async def test_wall_hit_escape(hass: HomeAssistant, mock_bluetooth) -> None:
     assert _state(hass, "sensor", "triki_strongest").state == "9.0"
     impact = _state(hass, "event", "triki_impact")
     assert impact.attributes["event_type"] == "wall" and impact.attributes["force_g"] == 9.0
+
+
+async def test_stuck_escape(hass: HomeAssistant, mock_bluetooth) -> None:
+    car_client, triki = FakeClient(), FakeTriki()
+    adverts = Adverts()
+    adverts.fresh()
+    entry = await _setup(hass, car_client, triki, adverts)
+    car = entry.runtime_data
+    car.triki_linger_min = 0
+    car._drive = lambda: (1, 1)  # forward, turning
+    car.async_start_cat(30)
+    await _until(lambda: car._reflex is not None and car.triki.detector.calibration.done)
+    triki.push([frame()] * 300)  # ...yet not rotating at all
+    await _until(lambda: car._reflex.escapes == 1)
+    await car.async_stop_cat()
+    await hass.async_block_till_done()
+    assert _state(hass, "sensor", "triki_stuck").state == "1"
+    impact = _state(hass, "event", "triki_impact")
+    assert impact.attributes["event_type"] == "stuck" and impact.attributes["direction"] == "forward"
+    assert triki.disconnected  # no listening with the wait set to 0
 
 
 async def test_cat_without_triki_when_asleep(hass: HomeAssistant, mock_bluetooth) -> None:
@@ -301,6 +339,17 @@ async def test_wake_detection_timing(hass: HomeAssistant, mock_bluetooth) -> Non
         adverts.fresh()
         link._poll()
         assert woke.call_count == 2
+        # Fell asleep ~3 min later and pressed again within 15 s: still seen.
+        link._awake_since -= 180
+        link._last_heard -= 8
+        adverts.fresh()
+        link._poll()
+        assert link.state == "awake" and woke.call_count == 3
+        # A gap that soon after waking is missed adverts, not a press.
+        link._last_heard -= 8
+        adverts.fresh()
+        link._poll()
+        assert woke.call_count == 3
 
 
 async def test_options_list_triki_caps(hass: HomeAssistant, mock_bluetooth) -> None:

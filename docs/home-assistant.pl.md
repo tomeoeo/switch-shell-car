@@ -59,10 +59,14 @@ do dachu auta daje trybowi kot zmysł dotyku:
 
 - **Jego przycisk włącza tryb kot.** Śpiący kapsel ogłasza się dopiero po naciśnięciu, więc
   HA traktuje „ogłoszenia po ciszy” jako naciśnięcie. W trakcie trybu kot dioda wolno miga,
-  a naciśnięcie kończy sesję.
+  a naciśnięcie kończy sesję. Po sesji HA jeszcze 2 min trzyma kapsel (dioda błyska krótko
+  co 4 s): naciśnięcie wtedy od razu włącza kota znowu.
 - **Zderzenie ze ścianą:** auto hamuje, cofa ze skrętem i odjeżdża w drugą stronę. Kolejne
   uderzenie w ciągu 6 s znaczy, że skręt był za słaby: następna ucieczka jest dłuższa
   i szybsza (3 poziomy).
+- **Utknięcie:** auto pcha (np. ścianę, w którą wjechało za wolno na zderzenie), a się nie
+  rusza: po ~1 s ta sama ucieczka w przeciwną stronę. Wykrywanie jest nowe i może wymagać
+  strojenia (dane w atrybutach „Szczyty powyżej 2 g”).
 - **Przewrócone albo spada:** silnik staje od razu; po 10 s na boku sesja się kończy.
 - **Bateria** kapsla, mierzona w spoczynku po każdej sesji.
 
@@ -73,24 +77,29 @@ Nie dodawaj tego samego kapsla do integracji
 | encja (urządzenie „Triki”) | co robi |
 |---|---|
 | Czuwa | kapsel się ogłasza albo jest połączony (śpi ~3 min po naciśnięciu albo sesji) |
-| Stan | śpi / czuwa / łączenie / mierzy (atrybuty: ostatni błąd, sygnał RSSI, ostatnio słyszany, ostatnie wybudzenie) |
+| Stan | śpi / czuwa / czeka na przycisk / łączenie / mierzy (atrybuty: ostatni błąd, sygnał RSSI, ostatnio słyszany, ostatnie wybudzenie) |
 | Bateria (%) | w spoczynku po każdej sesji; wymień ogniwo poniżej ~30% (słabe potrafi zawiesić kapsel) |
-| Przycisk (zdarzenie) | `wake` (naciśnięcie obudziło kapsel), `press` (w trakcie trybu kot) |
-| Uderzenie (zdarzenie) | `wall` (`force_g`, `vector`), `tipped`, `upright` |
-| Zderzenia, Najmocniejsze zderzenie | z bieżącej albo ostatniej sesji |
+| Przycisk (zdarzenie) | `wake` (naciśnięcie obudziło kapsel), `press` (w trakcie trybu kot albo czekania) |
+| Uderzenie (zdarzenie) | `wall` (`force_g`, `vector`), `stuck` (`direction`), `tipped`, `upright` |
+| Zderzenia, Utknięcia, Najmocniejsze zderzenie | z bieżącej albo ostatniej sesji |
 | Przycisk steruje trybem kot | włączone: naciśnięcie włącza tryb kot, naciśnięcie w trakcie go kończy |
-| Ucieczka po zderzeniu | wyłączone: zderzenia są tylko liczone |
+| Ucieczka po zderzeniu i utknięciu | wyłączone: zderzenia i utknięcia są tylko liczone |
+| Czekanie na przycisk po sesji | domyślnie 2 min, 0 = puszcza kapsel od razu |
 | Próg zderzenia | domyślnie 4,5 g: przyspieszenie w poziomie, od którego liczy się uderzenie |
-| Szczyty powyżej 2 g | diagnostyka: każdy szczyt w sesji, do strojenia progu |
+| Szczyty powyżej 2 g | diagnostyka: każdy szczyt w sesji i poziomy uczone przez wykrywanie utknięcia, do strojenia |
 
-Ograniczenia (firmware 3.2.1-A): budzi tylko przycisk, ruch nie; przez ~3 min po
-naciśnięciu albo sesji kapsel się ogłasza, więc drugiego naciśnięcia w tym czasie nie widać.
+Ograniczenia (firmware 3.2.1-A): budzi tylko przycisk, ruch nie. Przez ~3 min po
+obudzeniu albo po puszczeniu kapsla (koniec czekania na przycisk) kapsel się ogłasza, więc
+drugiego naciśnięcia w tym czasie nie widać. HA łączy się z autem dopiero na sesję (żeby
+Switch mógł nim jeździć w pozostałym czasie), więc po naciśnięciu auto musi być włączone
+i w zasięgu; połączenie trwa 1–3 s.
 Gdy kapsel śpi albo nie odpowiada, tryb kot jeździ jak dawniej, bez wykrywania zderzeń.
 
 Przycisk nic nie robi? Sprawdź po kolei:
 
-1. **Czuwa** musi być wyłączone przed naciśnięciem. Zaraz po ustawieniu (kapsel naciśnięty,
-   żeby pojawił się na liście) i po każdej sesji odczekaj ~3 min, aż zgaśnie.
+1. Po sesji naciskaj, póki dioda błyska (czeka na przycisk). Później **Czuwa** musi być
+   wyłączone przed naciśnięciem: zaraz po ustawieniu (kapsel naciśnięty, żeby pojawił się na
+   liście) i po czekaniu odczekaj ~3 min, aż zgaśnie.
 2. Po naciśnięciu atrybut **Ostatnie wybudzenie** w *Stan* powinien pokazać tę chwilę.
    Jeśli nie, HA nie słyszy kapsla: **Sygnał (RSSI)** słabszy niż ok. -90 dBm albo
    **Ostatnio słyszany** sprzed wielu minut znaczy za daleko od adaptera albo proxy

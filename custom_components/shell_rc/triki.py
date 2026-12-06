@@ -201,9 +201,10 @@ class Calibration:
 
 @dataclass(frozen=True)
 class TrikiEvent:
-    kind: str  # "wall", "tipped", "upright", "button"
+    kind: str  # "wall", "stuck", "tipped", "upright", "button"
     force_g: float = 0.0
     vector: tuple[float, float, float] = (0.0, 0.0, 0.0)  # horizontal accel at the peak, sensor axes
+    direction: int = 0  # stuck: the throttle that got nowhere (1 forward, -1 reverse)
 
 
 @dataclass
@@ -231,10 +232,11 @@ class ImpactDetector:
     UPRIGHT_ANGLE = 20.0
     UPRIGHT_S = 1.0
 
-    def __init__(self, threshold_g: float = DEFAULT_THRESHOLD_G, rate_hz: int = RATE_HZ) -> None:
+    def __init__(self, threshold_g: float = DEFAULT_THRESHOLD_G, rate_hz: int = RATE_HZ, stuck: bool = False) -> None:
         self.threshold_g = threshold_g
         self.rate_hz = rate_hz
         self.calibration = Calibration(rate_hz)
+        self.stuck = StuckDetector(rate_hz) if stuck else None
         self.peaks: deque[Peak] = deque(maxlen=20)
         self.walls = 0
         self.strongest_g = 0.0
@@ -255,7 +257,8 @@ class ImpactDetector:
     def _frames(self, seconds: float) -> int:
         return max(1, int(seconds * self.rate_hz))
 
-    def feed(self, s: Sample, moving: bool) -> list[TrikiEvent]:
+    def feed(self, s: Sample, moving: int, steer: int = 0) -> list[TrikiEvent]:
+        """moving: the throttle sent to the car (-1, 0, 1; a bool works too)."""
         events: list[TrikiEvent] = []
         if s.button and not self._button:
             events.append(TrikiEvent("button"))
@@ -301,6 +304,8 @@ class ImpactDetector:
             self._refractory_until = n + self._frames(self.REFRACTORY_S)
 
         events.extend(self._tip(a, g))
+        if self.stuck is not None and (ev := self.stuck.feed(s, g, h, int(moving), steer, self.tipped)):
+            events.append(ev)
         return events
 
     def _tip(self, a: tuple[float, float, float], g: tuple[float, float, float]) -> list[TrikiEvent]:
@@ -333,6 +338,139 @@ class ImpactDetector:
             self._tilt_frames = 0
             return [TrikiEvent("upright")]
         return []
+
+
+class StuckDetector:
+    """The wheels are driven but the car goes nowhere (pushing a wall, wedged).
+
+    A wall touched slowly stays under the hit threshold, and the car would keep
+    pushing until the autopilot happens to back off. Two signs, over 0.25 s windows:
+    - turning: the steering is on, yet the car does not rotate about the vertical;
+    - quiet: as still as standing, where rolling on a floor shakes the body. The
+      levels of standing and of driving are learned in each session (driving from
+      windows where the car turned, so it surely moved); until then only the
+      turning sign counts.
+    Pushing time adds up over segments in the same direction (pauses in between
+    do not reset it); any window where the car moves does.
+    """
+
+    WINDOW_S = 0.25
+    SETTLE_S = 0.5  # after starting or changing direction the car is still getting going
+    STEER_SETTLE_S = 0.5  # the whole window after the wheels have turned
+    STOPPED_S = 0.8  # motor off this long: the car stands, a "rest" window
+    STUCK_S = 0.75  # pushing without moving this long: stuck
+    YAW_DPS = 8.0  # turning and less rotation than this: not moving
+    MOVING_YAW_DPS = 16.0  # turning and this much rotation: surely moving
+    QUIET = 0.3  # below rest + 30% of the way to the driving level: quiet
+    LEARN_WINDOWS = 4  # driving windows needed before the quiet sign counts
+    REST_GYRO_DPS = 2.0  # measured at rest: <= 2.2 dps per axis
+    REST_VIB_G = 0.01
+    ALPHA = 0.2  # learning rate of the levels
+
+    def __init__(self, rate_hz: int = RATE_HZ) -> None:
+        self.rate_hz = rate_hz
+        self._win = max(1, int(self.WINDOW_S * rate_hz))
+        self._n = 0
+        self._dir = 0
+        self._dir_since = 0
+        self._steer = 0
+        self._steer_since = 0
+        self._lp: tuple[float, float, float] | None = None
+        self._k = 0
+        self._yaw = self._gyro = self._vib = 0.0
+        self._stuck_s = 0.0
+        self._stuck_dir = 0
+        self.count = 0
+        self.rest_gyro = self.REST_GYRO_DPS
+        self.rest_vib = self.REST_VIB_G
+        self.drive_gyro: float | None = None
+        self.drive_vib: float | None = None
+        self.drive_windows = 0
+        self.last: tuple[float, float, float] | None = None  # yaw dps, wobble dps, vibration g
+
+    def _frames(self, seconds: float) -> int:
+        return max(1, int(seconds * self.rate_hz))
+
+    def feed(
+        self,
+        s: Sample,
+        g: tuple[float, float, float],
+        h: tuple[float, float, float],
+        throttle: int,
+        steer: int,
+        tipped: bool,
+    ) -> TrikiEvent | None:
+        n = self._n = self._n + 1
+        d = (throttle > 0) - (throttle < 0)
+        if d != self._dir:
+            self._dir, self._dir_since = d, n
+        if steer != self._steer:
+            self._steer, self._steer_since = steer, n
+        # Vibration: horizontal acceleration minus its ~0.1 s average.
+        alpha = 1.0 / (0.1 * self.rate_hz)
+        lp = self._lp = (
+            h
+            if self._lp is None
+            else (
+                self._lp[0] + alpha * (h[0] - self._lp[0]),
+                self._lp[1] + alpha * (h[1] - self._lp[1]),
+                self._lp[2] + alpha * (h[2] - self._lp[2]),
+            )
+        )
+        dv = (h[0] - lp[0], h[1] - lp[1], h[2] - lp[2])
+        gyro = (s.gx, s.gy, s.gz)
+        yaw = _dot(gyro, g)
+        self._yaw += yaw
+        # Wobble (pitch and roll): the yaw of a turn would hide a still car.
+        self._gyro += _norm((gyro[0] - yaw * g[0], gyro[1] - yaw * g[1], gyro[2] - yaw * g[2]))
+        self._vib += _dot(dv, dv)
+        self._k += 1
+        if self._k < self._win:
+            return None
+        k = self._k
+        yaw, gyro_m, vib = abs(self._yaw / k), self._gyro / k, math.sqrt(self._vib / k)
+        self._k = 0
+        self._yaw = self._gyro = self._vib = 0.0
+        self.last = (round(yaw, 1), round(gyro_m, 1), round(vib, 3))
+        return self._window(n, yaw, gyro_m, vib, k / self.rate_hz, tipped)
+
+    def _learn(self, old: float | None, new: float) -> float:
+        return new if old is None else old + self.ALPHA * (new - old)
+
+    def _quiet(self, gyro: float, vib: float) -> bool:
+        if self.drive_windows < self.LEARN_WINDOWS or self.drive_gyro is None or self.drive_vib is None:
+            return False
+        q_gyro = self.rest_gyro + self.QUIET * max(0.0, self.drive_gyro - self.rest_gyro)
+        q_vib = self.rest_vib + self.QUIET * max(0.0, self.drive_vib - self.rest_vib)
+        return gyro < q_gyro and vib < q_vib
+
+    def _window(self, n: int, yaw: float, gyro: float, vib: float, dur_s: float, tipped: bool) -> TrikiEvent | None:
+        if tipped:
+            self._stuck_s = 0.0
+            return None
+        if self._dir == 0:
+            if n - self._dir_since >= self._frames(self.STOPPED_S) and gyro < 3 * self.REST_GYRO_DPS:
+                self.rest_gyro = self._learn(self.rest_gyro, gyro)
+                self.rest_vib = self._learn(self.rest_vib, vib)
+            return None
+        if n - self._dir_since < self._frames(self.SETTLE_S):
+            return None
+        turning = self._steer != 0 and n - self._steer_since >= self._frames(self.STEER_SETTLE_S)
+        if turning and yaw >= self.MOVING_YAW_DPS:
+            self.drive_gyro = self._learn(self.drive_gyro, gyro)
+            self.drive_vib = self._learn(self.drive_vib, vib)
+            self.drive_windows += 1
+        if not ((turning and yaw < self.YAW_DPS) or self._quiet(gyro, vib)):
+            self._stuck_s = 0.0
+            return None
+        if self._dir != self._stuck_dir:
+            self._stuck_s, self._stuck_dir = 0.0, self._dir
+        self._stuck_s += dur_s
+        if self._stuck_s + 1e-9 < self.STUCK_S:
+            return None
+        self._stuck_s = 0.0
+        self.count += 1
+        return TrikiEvent("stuck", direction=self._dir)
 
 
 # Escape after a wall hit: (reverse ms, forward-turn ms, extra speed %) per level.

@@ -12,6 +12,7 @@ from custom_components.shell_rc.triki import (
     ImpactDetector,
     Reflex,
     Sample,
+    StuckDetector,
     start_command,
 )
 
@@ -197,3 +198,52 @@ def test_tipped_pauses_and_gives_up() -> None:
     assert r.apply(NEUTRAL.__class__(1, 0, 50), 5_100).throttle == 1
     r.on_tipped(6_000)
     assert r.give_up(16_000)
+
+
+def run(det: ImpactDetector, seconds: float, throttle: int = 1, steer: int = 0, yaw: float = 0.0, shake: float = 0.0):
+    """Frames for `seconds`: rotation about the vertical and a floor's shake (+-shake g)."""
+    events = []
+    for i in range(int(seconds * RATE)):
+        a = shake if i % 2 else -shake
+        events += det.feed(Sample(a * 20, 0.0, yaw, a, 0.0, 1.0, False), throttle, steer)
+    return events
+
+
+def stuck_detector() -> ImpactDetector:
+    det = ImpactDetector(stuck=True)
+    run(det, 0.5, throttle=0)  # calibration
+    return det
+
+
+def test_stuck_turning_without_rotation() -> None:
+    det = stuck_detector()
+    assert run(det, 3.0, steer=1, yaw=60, shake=0.3) == []  # turning: moving
+    events = run(det, 1.3, steer=1, shake=0.3)  # wheels turned, no rotation: pushing a wall
+    assert kinds(events) == ["stuck"] and events[0].direction == 1
+    assert det.stuck.count == 1
+
+
+def test_stuck_quiet_needs_learned_levels() -> None:
+    det = stuck_detector()
+    assert run(det, 3.0, shake=0.0) == []  # straight and still: unknown floor, no verdict yet
+    run(det, 2.0, steer=-1, yaw=-50, shake=0.3)  # driving levels learned while turning
+    assert det.stuck.drive_windows >= StuckDetector.LEARN_WINDOWS
+    assert run(det, 1.0, shake=0.3) == []  # straight, shaking: rolling
+    events = run(det, 1.4, throttle=-1, shake=0.0)  # reversing, still as at rest
+    assert kinds(events) == ["stuck"] and events[0].direction == -1
+
+
+def test_stuck_adds_up_over_pauses() -> None:
+    det = stuck_detector()
+    run(det, 2.0, steer=1, yaw=60, shake=0.3)
+    run(det, 1.0, throttle=0)
+    assert run(det, 1.0, steer=1) == []  # 0.5 s settle + 0.5 s pushing
+    assert run(det, 1.0, throttle=0) == []  # the autopilot pauses
+    assert kinds(run(det, 0.8, steer=1)) == ["stuck"]  # settle again, then 0.25 s more
+
+
+def test_no_stuck_while_tipped() -> None:
+    det = stuck_detector()
+    tipped = [Sample(0.0, 0.0, 0.0, 1.0, 0.0, 0.0, False)] * int(1.0 * RATE)
+    assert kinds(feed(det, tipped)) == ["tipped"]
+    assert [e for e in feed(det, tipped * 2) if e.kind == "stuck"] == []

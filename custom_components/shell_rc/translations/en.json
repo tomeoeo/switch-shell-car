@@ -59,6 +59,7 @@
         "state": {
           "asleep": "Asleep",
           "awake": "Awake",
+          "listening": "Waiting for the button",
           "connected": "Connecting",
           "streaming": "Measuring"
         },
@@ -88,6 +89,9 @@
       },
       "triki_walls": {
         "name": "Wall hits"
+      },
+      "triki_stuck": {
+        "name": "Stuck"
       },
       "triki_strongest": {
         "name": "Strongest hit"
@@ -122,7 +126,7 @@
         "name": "Button controls cat mode"
       },
       "triki_react": {
-        "name": "Escape after a wall hit"
+        "name": "Escape after a hit or getting stuck"
       }
     },
     "button": {
@@ -145,6 +149,9 @@
       },
       "triki_threshold": {
         "name": "Wall hit threshold"
+      },
+      "triki_linger": {
+        "name": "Wait for the button after a session"
       }
     },
     "event": {
@@ -165,6 +172,7 @@
           "event_type": {
             "state": {
               "wall": "Wall",
+              "stuck": "Stuck",
               "tipped": "Tipped over",
               "upright": "Back on wheels"
             }

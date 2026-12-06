@@ -59,6 +59,7 @@
         "state": {
           "asleep": "Śpi",
           "awake": "Czuwa",
+          "listening": "Czeka na przycisk",
           "connected": "Łączenie",
           "streaming": "Mierzy"
         },
@@ -88,6 +89,9 @@
       },
       "triki_walls": {
         "name": "Zderzenia"
+      },
+      "triki_stuck": {
+        "name": "Utknięcia"
       },
       "triki_strongest": {
         "name": "Najmocniejsze zderzenie"
@@ -122,7 +126,7 @@
         "name": "Przycisk steruje trybem kot"
       },
       "triki_react": {
-        "name": "Ucieczka po zderzeniu"
+        "name": "Ucieczka po zderzeniu i utknięciu"
       }
     },
     "button": {
@@ -145,6 +149,9 @@
       },
       "triki_threshold": {
         "name": "Próg zderzenia"
+      },
+      "triki_linger": {
+        "name": "Czekanie na przycisk po sesji"
       }
     },
     "event": {
@@ -165,6 +172,7 @@
           "event_type": {
             "state": {
               "wall": "Ściana",
+              "stuck": "Utknęło",
               "tipped": "Przewrócone",
               "upright": "Z powrotem na kołach"
             }

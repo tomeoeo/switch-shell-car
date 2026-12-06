@@ -23,7 +23,7 @@ async def async_setup_entry(
         CarNumber(car, "cat_max", 10, 100, 5, PERCENTAGE),
     ]
     if car.triki is not None:
-        entities.append(TrikiThreshold(car))
+        entities += [TrikiThreshold(car), TrikiLinger(car)]
     async_add_entities(entities)
 
 
@@ -85,4 +85,34 @@ class TrikiThreshold(TrikiEntity, RestoreNumber):
 
     async def async_set_native_value(self, value: float) -> None:
         self.car.triki_threshold = float(value) if value else DEFAULT_THRESHOLD_G
+        self.async_write_ha_state()
+
+
+class TrikiLinger(TrikiEntity, RestoreNumber):
+    """Minutes the cap stays linked after a session, so a press restarts cat mode.
+
+    Let go, it advertises ~3 min and a press then can't be seen. 0 = let go at once.
+    """
+
+    _attr_mode = NumberMode.BOX
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_native_min_value = 0
+    _attr_native_max_value = 10
+    _attr_native_step = 1
+    _attr_native_unit_of_measurement = UnitOfTime.MINUTES
+
+    def __init__(self, car: ShellRcCar) -> None:
+        super().__init__(car, "triki_linger")
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if (last := await self.async_get_last_number_data()) is not None and last.native_value is not None:
+            self.car.triki_linger_min = int(last.native_value)
+
+    @property
+    def native_value(self) -> float:
+        return float(self.car.triki_linger_min)
+
+    async def async_set_native_value(self, value: float) -> None:
+        self.car.triki_linger_min = int(value)
         self.async_write_ha_state()

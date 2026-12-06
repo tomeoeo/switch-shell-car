@@ -32,7 +32,7 @@ from .const import (
 )
 from .protocol import BATTERY_UUID, CONTROL_UUID, Autopilot, Codec, DriveCmd, SteerAssist, neutral
 from .triki import DEFAULT_THRESHOLD_G, Reflex, TrikiEvent
-from .triki_link import TrikiLink
+from .triki_link import DEFAULT_LINGER_MIN, TrikiLink
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -104,6 +104,7 @@ class ShellRcCar:
         self.triki_button_cat = True
         self.triki_react = True
         self.triki_threshold = DEFAULT_THRESHOLD_G
+        self.triki_linger_min = DEFAULT_LINGER_MIN
         self.triki_in_session = False
         self._reflex: Reflex | None = None
         self._last_cmd: DriveCmd = neutral()
@@ -437,7 +438,8 @@ class ShellRcCar:
             self.triki_in_session = False
             self._changed()
             if triki_open and self.triki is not None:
-                await self.triki.async_close()  # STOP, resting battery, disconnect
+                # Keep listening for the next press, then STOP, resting battery, disconnect.
+                await self.triki.async_linger(self.triki_linger_min * 60, self._on_triki_listen_press)
                 self._changed()
 
     # ------------------------------------------------------------------
@@ -452,7 +454,7 @@ class ShellRcCar:
             return False
         feeder = asyncio.create_task(self._hold_neutral(client, 30.0))
         try:
-            await self.triki.async_open(self._on_triki_event, self._moving, self.triki_threshold)
+            await self.triki.async_open(self._on_triki_event, self._drive, self.triki_threshold)
         except asyncio.CancelledError:
             raise
         except Exception as err:  # noqa: BLE001 - cat mode goes on without impact detection
@@ -476,8 +478,8 @@ class ShellRcCar:
             await self._write(client, neutral(self.lights))
             await asyncio.sleep(FRAME_INTERVAL_S)
 
-    def _moving(self) -> bool:
-        return self._last_cmd.throttle != 0
+    def _drive(self) -> tuple[int, int]:
+        return self._last_cmd.throttle, self._last_cmd.steer
 
     @callback
     def _on_triki_wake(self) -> None:
@@ -485,6 +487,14 @@ class ShellRcCar:
         self._fire("triki_button", "wake")
         if self.triki_button_cat and not self.cat_active:
             _LOGGER.info("%s: Triki button, starting cat mode", self.name)
+            self.async_start_cat()
+
+    @callback
+    def _on_triki_listen_press(self) -> None:
+        """A press while the cap is still linked after a session."""
+        self._fire("triki_button", "press")
+        if self.triki_button_cat and not self.cat_active:
+            _LOGGER.info("%s: Triki button, starting cat mode again", self.name)
             self.async_start_cat()
 
     @callback
@@ -503,6 +513,11 @@ class ShellRcCar:
             _LOGGER.debug("%s: wall %.1f g %s", self.name, ev.force_g, ev.vector)
             if reflex is not None and self.triki_react:
                 reflex.on_wall(now_ms, self._last_cmd.throttle)
+        elif ev.kind == "stuck":
+            attrs = {"direction": "forward" if ev.direction > 0 else "reverse"}
+            _LOGGER.debug("%s: stuck going %s", self.name, attrs["direction"])
+            if reflex is not None and self.triki_react:
+                reflex.on_wall(now_ms, ev.direction)  # the same escape, the other way
         elif ev.kind == "tipped" and reflex is not None:
             reflex.on_tipped(now_ms)  # safety: always, even with reactions off
         elif ev.kind == "upright" and reflex is not None:

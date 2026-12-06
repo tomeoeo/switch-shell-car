@@ -60,9 +60,13 @@ to the car's roof gives cat mode a sense of touch:
 
 - **Its button starts cat mode.** A sleeping cap advertises only after a press, so HA
   takes "adverts again after silence" as the press. During cat mode the LED blinks slowly,
-  and a press ends the session.
+  and a press ends the session. After a session HA keeps the cap linked for 2 more minutes
+  (the LED flashes briefly every 4 s): a press then starts cat mode again at once.
 - **Wall hits:** the car brakes, reverses turning and drives off the other way. Another hit
   within 6 s means the turn was too weak: the next escape is longer and faster (3 levels).
+- **Stuck:** the car pushes (e.g. a wall it reached too slowly to count as a hit) but
+  doesn't move: after ~1 s the same escape, the other way. This detection is new and may
+  need tuning (data in the "Peaks above 2 g" attributes).
 - **Tipped over or falling:** the motor stops at once; after 10 s on its side the session
   ends.
 - **Battery** of the cap, measured at rest after each session.
@@ -74,24 +78,29 @@ integration: it would keep it connected.
 | entity (on the "Triki" device) | what it does |
 |---|---|
 | Awake | the cap advertises or is connected (it sleeps ~3 min after a press or a session) |
-| State | asleep / awake / connecting / measuring (attributes: last error, signal RSSI, last heard, last wake-up) |
+| State | asleep / awake / waiting for the button / connecting / measuring (attributes: last error, signal RSSI, last heard, last wake-up) |
 | Battery (%) | at rest after each session; replace the cell below ~30% (a weak cell can freeze the cap) |
-| Button (event) | `wake` (a press woke it), `press` (during cat mode) |
-| Impact (event) | `wall` (`force_g`, `vector`), `tipped`, `upright` |
-| Wall hits, Strongest hit | from the current or last session |
+| Button (event) | `wake` (a press woke it), `press` (during cat mode or the wait) |
+| Impact (event) | `wall` (`force_g`, `vector`), `stuck` (`direction`), `tipped`, `upright` |
+| Wall hits, Stuck, Strongest hit | from the current or last session |
 | Button controls cat mode | on: a press starts cat mode, a press during it stops it |
-| Escape after a wall hit | off: hits are only counted |
+| Escape after a hit or getting stuck | off: hits and getting stuck are only counted |
+| Wait for the button after a session | 2 min by default, 0 = let the cap go at once |
 | Wall hit threshold | 4.5 g by default: horizontal acceleration that counts as a hit |
-| Peaks above 2 g | diagnostics: every peak in the session, to tune the threshold |
+| Peaks above 2 g | diagnostics: every peak in the session and the levels the stuck detection learned, for tuning |
 
-Limits (firmware 3.2.1-A): only the button wakes the cap, motion doesn't; for ~3 min after
-a press or a session it keeps advertising, so a second press in that time is not seen. If
+Limits (firmware 3.2.1-A): only the button wakes the cap, motion doesn't. For ~3 min after
+it woke up or was let go (the end of the wait for the button) it keeps advertising, so a
+second press in that time is not seen. HA connects to the car only for a session (so the
+Switch can drive it the rest of the time), so after a press the car must be on and in
+range; connecting takes 1–3 s. If
 the cap is asleep or doesn't answer, cat mode runs as before, without hit detection.
 
 The button does nothing? Check in order:
 
-1. **Awake** must be off before the press. Right after setup (you pressed the cap so it
-   showed up in the list) and after every session, wait ~3 min until it turns off.
+1. After a session, press while the LED flashes (waiting for the button). Later, **Awake**
+   must be off before the press: right after setup (you pressed the cap so it showed up in
+   the list) and after the wait, give it ~3 min to turn off.
 2. After a press, the **Last wake-up** attribute of *State* should show that moment. If it
    doesn't, HA can't hear the cap: **Signal (RSSI)** weaker than about -90 dBm or **Last
    heard** many minutes ago means it is too far from the Bluetooth adapter or proxy (an

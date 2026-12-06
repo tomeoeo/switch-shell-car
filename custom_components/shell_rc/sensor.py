@@ -44,6 +44,7 @@ async def async_setup_entry(
             TrikiStateSensor(car),
             TrikiBatterySensor(car),
             TrikiWallsSensor(car),
+            TrikiStuckSensor(car),
             TrikiStrongestSensor(car),
             TrikiPeaksSensor(car),
         ]
@@ -195,6 +196,20 @@ class TrikiWallsSensor(TrikiEntity, SensorEntity):
         return None if d is None else d.walls
 
 
+class TrikiStuckSensor(TrikiEntity, SensorEntity):
+    """Times the car pushed without moving in the current or last cat session."""
+
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, car: ShellRcCar) -> None:
+        super().__init__(car, "triki_stuck")
+
+    @property
+    def native_value(self) -> int | None:
+        d = self.triki.detector
+        return None if d is None or d.stuck is None else d.stuck.count
+
+
 class TrikiStrongestSensor(TrikiEntity, SensorEntity):
     _attr_native_unit_of_measurement = "g"
     _attr_state_class = SensorStateClass.MEASUREMENT
@@ -228,8 +243,18 @@ class TrikiPeaksSensor(TrikiEntity, SensorEntity):
         d = self.triki.detector
         if d is None:
             return {}
-        return {
+        attrs = {
             "threshold_g": d.threshold_g,
             "peaks_g": [p.force_g for p in d.peaks],
             "while_driving": [p.moving for p in d.peaks],
         }
+        if (st := d.stuck) is not None:
+            # Learned levels of the stuck detector, to tune it on real floors.
+            attrs |= {
+                "rest_wobble_dps": round(st.rest_gyro, 1),
+                "rest_vibration_g": round(st.rest_vib, 3),
+                "drive_wobble_dps": None if st.drive_gyro is None else round(st.drive_gyro, 1),
+                "drive_vibration_g": None if st.drive_vib is None else round(st.drive_vib, 3),
+                "drive_windows": st.drive_windows,
+            }
+        return attrs
