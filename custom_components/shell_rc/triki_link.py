@@ -63,8 +63,11 @@ SLEEP_GAP_S = 15.0  # this long without adverts...
 DOZE_MIN_S = 165.0  # ...and at least this long after waking: asleep (sooner = missed adverts)
 WAKE_GAP_S = 6.0  # silent from about when it dozes off, then back: pressed again
 STREAM_WATCHDOG_S = 3.0  # it can accept the link and still not stream
+STREAM_LOST_S = 3.0  # no data this long on a live link: the stream died
+WATCH_S = 1.0
 STOP_TIMEOUT_S = 2.0
 LED_TIMEOUT_S = 2.0
+LED_BACKOFF_S = 5.0  # after 3 failed LED writes in a row, pause the blink this long
 BATTERY_WAIT_S = 10.0  # it re-measures only after STOP and pushes the value
 BATTERY_SETTLE_S = 3.0  # the first value after STOP can still be the loaded one
 BLINK_ON_S = 0.5
@@ -132,6 +135,9 @@ class TrikiLink:
         self._battery_after_stop_at = 0.0
         self._last_chunk = b""
         self._last_chunk_at = 0.0
+        self._last_data_at = 0.0
+        self._watch: asyncio.Task | None = None
+        self.drops = 0  # links lost (or streams died) in the current or last session
         self._unsubs: list[CALLBACK_TYPE] = []
         self._tasks: set[asyncio.Task] = set()
         self._blink: asyncio.Task | None = None
@@ -154,6 +160,9 @@ class TrikiLink:
         if self._linger is not None:
             self._linger.cancel()
             self._linger = None
+        if self._watch is not None:
+            self._watch.cancel()
+            self._watch = None
         client = self._client
         if client is not None:
             try:
@@ -250,6 +259,7 @@ class TrikiLink:
             self._linger = None
         self._session = True
         self.reconnects = 0
+        self.drops = 0
         self.last_error = None
         self._on_event = on_event
         self._on_press = None
@@ -258,16 +268,17 @@ class TrikiLink:
         if listening:
             self.state = STATE_STREAMING
             self._on_change()
-            self._blink = self.hass.async_create_background_task(
-                self._blink_loop(), f"shell_rc triki led {self.address}"
-            )
-            return
-        try:
-            await self._connect_and_stream()
-        except BaseException:
-            self._session = False
-            raise
+        else:
+            try:
+                await self._connect_and_stream()
+            except BaseException:
+                self._session = False
+                raise
         self._blink = self.hass.async_create_background_task(self._blink_loop(), f"shell_rc triki led {self.address}")
+        if self._watch is None or self._watch.done():
+            self._watch = self.hass.async_create_background_task(
+                self._watch_loop(), f"shell_rc triki watch {self.address}"
+            )
 
     async def _connect_and_stream(self) -> None:
         device = bluetooth.async_ble_device_from_address(self.hass, self.address, connectable=True)
@@ -319,6 +330,7 @@ class TrikiLink:
         except BaseException:
             await self._drop(client)
             raise
+        self._last_data_at = time.monotonic()
         self.state = STATE_STREAMING
         self._on_change()
 
@@ -378,6 +390,9 @@ class TrikiLink:
         if self._linger is not None:
             self._linger.cancel()
             self._linger = None
+        if self._watch is not None:  # no data after STOP is expected
+            self._watch.cancel()
+            self._watch = None
         if self._blink is not None:
             self._blink.cancel()
             self._blink = None
@@ -434,13 +449,45 @@ class TrikiLink:
         if client is not self._client:
             return
         self._client = None
+        self._link_lost("polaczenie z Triki zerwane")
+
+    @callback
+    def _link_lost(self, why: str) -> None:
+        """Mid-session: reconnect (a few times). While listening: just let go."""
+        if self._linger is not None:
+            self._linger.cancel()
+            self._linger = None
+        self._on_press = None
         self._set_awake()
-        if self._session and self.reconnects < MAX_RECONNECTS:
+        if not self._session:
+            return
+        self.drops += 1
+        if self.reconnects < MAX_RECONNECTS:
             self.reconnects += 1
-            _LOGGER.info("%s: link lost during the session, reconnecting (%s)", self.name, self.reconnects)
+            self.last_error = f"{why}, ponawiam ({self.reconnects})"
             task = self.hass.async_create_background_task(self._reconnect(), f"shell_rc triki reconnect {self.address}")
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
+        else:
+            self.last_error = f"{why}, dalej bez Triki"
+        _LOGGER.info("%s: %s", self.name, self.last_error)
+        self._on_change()
+
+    async def _watch_loop(self) -> None:
+        """A link can stay up while the cap stops sending: drop it and reconnect."""
+        while self._session or self.state == STATE_LISTENING:
+            await asyncio.sleep(WATCH_S)
+            client = self._client
+            if client is None or self.state not in (STATE_STREAMING, STATE_LISTENING):
+                continue
+            if time.monotonic() - self._last_data_at <= STREAM_LOST_S:
+                continue
+            self._client = None  # the disconnect callback ignores clients we let go
+            try:
+                await client.disconnect()
+            except Exception:  # noqa: BLE001
+                pass
+            self._link_lost("Triki przestal wysylac dane")
 
     async def _reconnect(self) -> None:
         deadline = time.monotonic() + RECONNECT_WAIT_S
@@ -463,6 +510,7 @@ class TrikiLink:
         if chunk == self._last_chunk and now - self._last_chunk_at < DUP_S:
             return
         self._last_chunk, self._last_chunk_at = chunk, now
+        self._last_data_at = now
         samples = self._parser.push(chunk)
         if self._parser.frames and not self._first_frame.is_set():
             self._first_frame.set()
@@ -513,5 +561,8 @@ class TrikiLink:
                 failures += 1
                 _LOGGER.debug("%s: LED write failed (%s)", self.name, err)
                 if failures >= 3:
-                    return
+                    # Busy link: pause the blink, but keep trying for the whole session.
+                    _LOGGER.info("%s: LED writes keep failing, pausing the blink", self.name)
+                    failures = 0
+                    await asyncio.sleep(LED_BACKOFF_S)
             await asyncio.sleep(BLINK_OFF_S)

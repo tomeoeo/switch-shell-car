@@ -70,6 +70,9 @@
           "in_session": {
             "name": "In session"
           },
+          "drops": {
+            "name": "Link drops"
+          },
           "firmware": {
             "name": "Firmware"
           },

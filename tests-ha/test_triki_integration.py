@@ -127,6 +127,8 @@ def fast(enable_custom_integrations):
         patch.object(triki_link, "PRESS_IGNORE_S", 0.05),
         patch.object(triki_link, "LISTEN_EVERY_S", 0.05),
         patch.object(triki_link, "LISTEN_FLASH_S", 0.01),
+        patch.object(triki_link, "WATCH_S", 0.05),
+        patch.object(triki_link, "RECONNECT_WAIT_S", 1.0),
     ):
         yield
 
@@ -146,6 +148,7 @@ async def _setup(hass: HomeAssistant, car: FakeClient, triki: FakeTriki | None, 
         if device.address == TRIKI:
             if triki is None:
                 raise car_mod.CarUnreachable("no triki")
+            triki.is_connected, triki.disconnected = True, False
             return triki
         return car
 
@@ -268,6 +271,28 @@ async def test_stuck_escape(hass: HomeAssistant, mock_bluetooth) -> None:
     impact = _state(hass, "event", "triki_impact")
     assert impact.attributes["event_type"] == "stuck" and impact.attributes["direction"] == "forward"
     assert triki.disconnected  # no listening with the wait set to 0
+
+
+async def test_stream_dies_mid_session_reconnects(hass: HomeAssistant, mock_bluetooth) -> None:
+    car_client, triki = FakeClient(), FakeTriki()
+    adverts = Adverts()
+    adverts.fresh()
+    entry = await _setup(hass, car_client, triki, adverts)
+    car = entry.runtime_data
+    link = car.triki
+    car.triki_linger_min = 0
+    with patch.object(triki_link, "STREAM_LOST_S", 0.3):
+        car.async_start_cat(30)
+        await _until(lambda: car.triki_in_session and link.state == "streaming")
+        # The link stays up but nothing arrives: dropped, then back once it advertises.
+        await _until(lambda: link.drops == 1)
+        assert "przestal wysylac" in link.last_error
+        adverts.fresh()
+        await _until(lambda: triki.rx().count(start_command(208)) == 2 and link.state == "streaming")
+        assert _state(hass, "sensor", "triki_state").attributes["drops"] == 1
+        await car.async_stop_cat()
+    await hass.async_block_till_done()
+    assert triki.rx()[-1] == STOP
 
 
 async def test_cat_without_triki_when_asleep(hass: HomeAssistant, mock_bluetooth) -> None:

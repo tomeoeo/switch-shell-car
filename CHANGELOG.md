@@ -19,6 +19,9 @@ Home Assistant only; the Switch app is unchanged (still 1.1.0).
 - Stuck detection: when the car pushes without moving (a slow touch of a wall, wedged;
   it starts and gains no speed, or steers and doesn't turn), it escapes the other way,
   longer than after a hit. New, may need tuning.
+- A stream that stops on a live link is noticed (3 s without data) and reconnected; the
+  LED no longer stops blinking for good after a few failed writes. The state counts link
+  drops.
 
 ### Polski
 - Opcjonalny kapsel Żabka Triki na aucie ([opis](docs/home-assistant.pl.md#triki-na-aucie-opcjonalnie)):
@@ -35,6 +38,9 @@ Home Assistant only; the Switch app is unchanged (still 1.1.0).
 - Wykrywanie utknięcia: gdy auto pcha, a się nie rusza (wolny wjazd w ścianę, zaklinowanie;
   rusza i nie nabiera prędkości albo skręca i się nie obraca), ucieka w przeciwną stronę,
   dłużej niż po zderzeniu. Nowe, może wymagać strojenia.
+- Strumień, który ustał przy żywym połączeniu, jest wykrywany (3 s bez danych) i łączony
+  od nowa; dioda nie przestaje już migać na dobre po kilku nieudanych zapisach. Stan liczy
+  zerwania połączenia.
 
 ## 1.1.1 — 2026-11-25
 

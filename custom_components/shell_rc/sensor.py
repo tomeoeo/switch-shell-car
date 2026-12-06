@@ -149,6 +149,7 @@ class TrikiStateSensor(TrikiEntity, SensorEntity):
         return {
             "last_error": self.triki.last_error,
             "in_session": self.car.triki_in_session,
+            "drops": self.triki.drops,
             "firmware": self.triki.firmware,
             "rssi": self.triki.rssi,
             "last_seen": self.triki.last_seen,
