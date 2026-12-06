@@ -260,7 +260,7 @@ async def test_stuck_escape(hass: HomeAssistant, mock_bluetooth) -> None:
     car._drive = lambda: (1, 1)  # forward, turning
     car.async_start_cat(30)
     await _until(lambda: car._reflex is not None and car.triki.detector.calibration.done)
-    triki.push([frame()] * 300)  # ...yet not rotating at all
+    triki.push([frame()] * 100)  # ...yet gaining no speed at all
     await _until(lambda: car._reflex.escapes == 1)
     await car.async_stop_cat()
     await hass.async_block_till_done()

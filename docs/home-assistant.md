@@ -65,7 +65,8 @@ to the car's roof gives cat mode a sense of touch:
 - **Wall hits:** the car brakes, reverses turning and drives off the other way. Another hit
   within 6 s means the turn was too weak: the next escape is longer and faster (3 levels).
 - **Stuck:** the car pushes (e.g. a wall it reached too slowly to count as a hit) but
-  doesn't move: after ~1 s the same escape, the other way. This detection is new and may
+  doesn't move: it started and gained no speed within 0.4 s, or it steers and doesn't
+  turn. Then it escapes the other way, longer than after a plain hit. This detection is new and may
   need tuning (data in the "Peaks above 2 g" attributes).
 - **Tipped over or falling:** the motor stops at once; after 10 s on its side the session
   ends.

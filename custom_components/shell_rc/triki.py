@@ -344,7 +344,12 @@ class StuckDetector:
     """The wheels are driven but the car goes nowhere (pushing a wall, wedged).
 
     A wall touched slowly stays under the hit threshold, and the car would keep
-    pushing until the autopilot happens to back off. Two signs, over 0.25 s windows:
+    pushing until the autopilot happens to back off. Three signs:
+    - no start: 0.4 s after the motor starts (or reverses), a free car has picked
+      up speed; one against a wall has not, even with its wheels spinning. Speed
+      is the integral of the smoothed horizontal acceleration, minus what it read
+      just before (tilt and bias);
+    over 0.25 s windows:
     - turning: the steering is on, yet the car does not rotate about the vertical;
     - quiet: as still as standing, where rolling on a floor shakes the body. The
       levels of standing and of driving are learned in each session (driving from
@@ -366,6 +371,9 @@ class StuckDetector:
     REST_GYRO_DPS = 2.0  # measured at rest: <= 2.2 dps per axis
     REST_VIB_G = 0.01
     ALPHA = 0.2  # learning rate of the levels
+    PROBE_S = 0.4  # a start is judged this long after it
+    START_DV = 0.12  # m/s gained by then, or it did not move
+    G = 9.81
 
     def __init__(self, rate_hz: int = RATE_HZ) -> None:
         self.rate_hz = rate_hz
@@ -387,6 +395,11 @@ class StuckDetector:
         self.drive_vib: float | None = None
         self.drive_windows = 0
         self.last: tuple[float, float, float] | None = None  # yaw dps, wobble dps, vibration g
+        self._probe_from: int | None = None  # frame of the start being judged
+        self._probe_h0 = (0.0, 0.0, 0.0)
+        self._probe_v = (0.0, 0.0, 0.0)
+        self._probe_max = 0.0
+        self.starts: deque[tuple[int, float]] = deque(maxlen=10)  # (direction, m/s) of recent starts
 
     def _frames(self, seconds: float) -> int:
         return max(1, int(seconds * self.rate_hz))
@@ -404,6 +417,10 @@ class StuckDetector:
         d = (throttle > 0) - (throttle < 0)
         if d != self._dir:
             self._dir, self._dir_since = d, n
+            self._probe_from = n if d != 0 else None
+            self._probe_h0 = h if self._lp is None else self._lp
+            self._probe_v = (0.0, 0.0, 0.0)
+            self._probe_max = 0.0
         if steer != self._steer:
             self._steer, self._steer_since = steer, n
         # Vibration: horizontal acceleration minus its ~0.1 s average.
@@ -418,6 +435,7 @@ class StuckDetector:
             )
         )
         dv = (h[0] - lp[0], h[1] - lp[1], h[2] - lp[2])
+        event = self._probe(n, lp, tipped)
         gyro = (s.gx, s.gy, s.gz)
         yaw = _dot(gyro, g)
         self._yaw += yaw
@@ -426,13 +444,35 @@ class StuckDetector:
         self._vib += _dot(dv, dv)
         self._k += 1
         if self._k < self._win:
-            return None
+            return event
         k = self._k
         yaw, gyro_m, vib = abs(self._yaw / k), self._gyro / k, math.sqrt(self._vib / k)
         self._k = 0
         self._yaw = self._gyro = self._vib = 0.0
         self.last = (round(yaw, 1), round(gyro_m, 1), round(vib, 3))
-        return self._window(n, yaw, gyro_m, vib, k / self.rate_hz, tipped)
+        return self._window(n, yaw, gyro_m, vib, k / self.rate_hz, tipped) or event
+
+    def _probe(self, n: int, lp: tuple[float, float, float], tipped: bool) -> TrikiEvent | None:
+        if self._probe_from is None:
+            return None
+        h0, v, k = self._probe_h0, self._probe_v, self.G / self.rate_hz
+        v = self._probe_v = (v[0] + (lp[0] - h0[0]) * k, v[1] + (lp[1] - h0[1]) * k, v[2] + (lp[2] - h0[2]) * k)
+        self._probe_max = max(self._probe_max, _norm(v))
+        if n - self._probe_from < self._frames(self.PROBE_S):
+            return None
+        self._probe_from = None
+        if tipped:
+            return None
+        self.starts.append((self._dir, round(self._probe_max, 2)))
+        if self._probe_max >= self.START_DV:
+            self._stuck_s = 0.0
+            return None
+        return self._stuck()
+
+    def _stuck(self) -> TrikiEvent:
+        self._stuck_s = 0.0
+        self.count += 1
+        return TrikiEvent("stuck", direction=self._dir)
 
     def _learn(self, old: float | None, new: float) -> float:
         return new if old is None else old + self.ALPHA * (new - old)
@@ -468,9 +508,7 @@ class StuckDetector:
         self._stuck_s += dur_s
         if self._stuck_s + 1e-9 < self.STUCK_S:
             return None
-        self._stuck_s = 0.0
-        self.count += 1
-        return TrikiEvent("stuck", direction=self._dir)
+        return self._stuck()
 
 
 # Escape after a wall hit: (reverse ms, forward-turn ms, extra speed %) per level.
@@ -506,7 +544,7 @@ class Reflex:
     def active(self) -> bool:
         return bool(self._steps)
 
-    def on_wall(self, now_ms: int, throttle: int) -> None:
+    def on_wall(self, now_ms: int, throttle: int, min_level: int = 0) -> None:
         if self.paused:
             return
         recent = self.active or (
@@ -519,6 +557,7 @@ class Reflex:
         else:
             self.level = 0
             self._side = -self._side
+        self.level = max(self.level, min(min_level, len(ESCAPE_LEVELS) - 2))
         back_ms, turn_ms, boost = ESCAPE_LEVELS[self.level]
         speed = min(ESCAPE_MAX_SPEED, SPEED_MAX, max(self.cruise_max, ESCAPE_MIN_SPEED) + boost)
         away = -throttle if throttle else -1  # unknown direction: assume it was going forward

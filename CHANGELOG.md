@@ -16,8 +16,9 @@ Home Assistant only; the Switch app is unchanged (still 1.1.0).
 - After a session the cap stays linked for 2 minutes (adjustable, the LED flashes briefly):
   a press then restarts cat mode at once. A press right after the cap fell asleep is no
   longer missed.
-- Stuck detection: when the car pushes without moving (a slow touch of a wall, wedged), it
-  escapes the other way, like after a hit. New, may need tuning.
+- Stuck detection: when the car pushes without moving (a slow touch of a wall, wedged;
+  it starts and gains no speed, or steers and doesn't turn), it escapes the other way,
+  longer than after a hit. New, may need tuning.
 
 ### Polski
 - Opcjonalny kapsel Żabka Triki na aucie ([opis](docs/home-assistant.pl.md#triki-na-aucie-opcjonalnie)):
@@ -31,8 +32,9 @@ Home Assistant only; the Switch app is unchanged (still 1.1.0).
 - Po sesji kapsel zostaje połączony jeszcze 2 min (do ustawienia, dioda krótko błyska):
   naciśnięcie wtedy od razu włącza kota znowu. Naciśnięcie tuż po zaśnięciu kapsla już nie
   ginie.
-- Wykrywanie utknięcia: gdy auto pcha, a się nie rusza (wolny wjazd w ścianę, zaklinowanie),
-  ucieka w przeciwną stronę, jak po zderzeniu. Nowe, może wymagać strojenia.
+- Wykrywanie utknięcia: gdy auto pcha, a się nie rusza (wolny wjazd w ścianę, zaklinowanie;
+  rusza i nie nabiera prędkości albo skręca i się nie obraca), ucieka w przeciwną stronę,
+  dłużej niż po zderzeniu. Nowe, może wymagać strojenia.
 
 ## 1.1.1 — 2026-11-25
 

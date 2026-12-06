@@ -517,7 +517,8 @@ class ShellRcCar:
             attrs = {"direction": "forward" if ev.direction > 0 else "reverse"}
             _LOGGER.debug("%s: stuck going %s", self.name, attrs["direction"])
             if reflex is not None and self.triki_react:
-                reflex.on_wall(now_ms, ev.direction)  # the same escape, the other way
+                # The same escape, the other way; it is already at the wall, so a longer one.
+                reflex.on_wall(now_ms, ev.direction, min_level=1)
         elif ev.kind == "tipped" and reflex is not None:
             reflex.on_tipped(now_ms)  # safety: always, even with reactions off
         elif ev.kind == "upright" and reflex is not None:

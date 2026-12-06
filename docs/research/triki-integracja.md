@@ -208,14 +208,21 @@ startu, a auto potrafiło pchać ścianę bez końca. Zmiany:
 - **Naciśnięcie tuż po zaśnięciu:** wcześniej HA uznawał sen po 15 s ciszy, więc
   naciśnięcie w tych 15 s ginęło. Teraz cisza ≥ 6 s, która zaczęła się ≥ 165 s od obudzenia,
   a po niej ogłoszenia = nowe naciśnięcie.
-- **Utknięcie** (`StuckDetector`, heurystyka do strojenia na nagraniach): okna 0,25 s,
-  liczone po 0,5 s od ruszenia albo zmiany kierunku.
+- **Utknięcie** (`StuckDetector`, heurystyka do strojenia na nagraniach). Na filmie z testu
+  auto stało nosem przy listwie, silnik wył (koła buksowały) albo krótko burczał, a auto
+  tylko raz cofnęło się o kilka cm i wróciło do ściany. Sygnały:
+  - **Ruszenie bez prędkości:** 0,4 s po ruszeniu albo zmianie kierunku prędkość (całka
+    wygładzonego przyspieszenia w poziomie minus odczyt sprzed ruszenia) < 0,12 m/s =
+    utknięcie od razu. Działa też przy buksujących kołach i bez uczenia. Ostatnie 10 wartości
+    jest w atrybucie `starts_m_s`, do strojenia progu.
+  - Dalej okna 0,25 s, liczone po 0,5 s od ruszenia albo zmiany kierunku.
   - Skręca (koła skręcone ≥ 0,5 s), a obrót wokół pionu < 8 °/s: stoi.
   - Cisza: kołysanie (żyroskop bez składowej pionowej) i drgania w poziomie (przyspieszenie
     minus średnia z 0,1 s) poniżej poziomu spoczynku + 30% drogi do poziomu jazdy. Poziomy
     uczone w sesji: spoczynek z postojów, jazda z okien, w których auto skręcało i się
     obracało ≥ 16 °/s. Do 4 takich okien cisza się nie liczy.
   - 0,75 s pchania bez ruchu w jednym kierunku (sumowane przez przerwy autopilota, zerowane
-    oknem z ruchem) = zdarzenie `stuck` i ta sama ucieczka co po zderzeniu, w przeciwną
-    stronę (z eskalacją).
+    oknem z ruchem) = zdarzenie `stuck`.
+  - Reakcja: ta sama ucieczka co po zderzeniu, w przeciwną stronę, ale od poziomu 1
+    (700 ms cofania zamiast 400: auto już stoi przy ścianie), z eskalacją.
   - Wyuczone poziomy są w atrybutach „Szczyty powyżej 2 g”, do strojenia progów.

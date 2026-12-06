@@ -256,5 +256,6 @@ class TrikiPeaksSensor(TrikiEntity, SensorEntity):
                 "drive_wobble_dps": None if st.drive_gyro is None else round(st.drive_gyro, 1),
                 "drive_vibration_g": None if st.drive_vib is None else round(st.drive_vib, 3),
                 "drive_windows": st.drive_windows,
+                "starts_m_s": [v for _, v in st.starts],  # speed 0.4 s after each start
             }
         return attrs

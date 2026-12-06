@@ -65,7 +65,8 @@ do dachu auta daje trybowi kot zmysł dotyku:
   uderzenie w ciągu 6 s znaczy, że skręt był za słaby: następna ucieczka jest dłuższa
   i szybsza (3 poziomy).
 - **Utknięcie:** auto pcha (np. ścianę, w którą wjechało za wolno na zderzenie), a się nie
-  rusza: po ~1 s ta sama ucieczka w przeciwną stronę. Wykrywanie jest nowe i może wymagać
+  rusza: ruszyło i po 0,4 s nie nabrało prędkości albo skręca i się nie obraca. Wtedy
+  ucieczka w przeciwną stronę, od razu dłuższa niż po zwykłym zderzeniu. Wykrywanie jest nowe i może wymagać
   strojenia (dane w atrybutach „Szczyty powyżej 2 g”).
 - **Przewrócone albo spada:** silnik staje od razu; po 10 s na boku sesja się kończy.
 - **Bateria** kapsla, mierzona w spoczynku po każdej sesji.
