@@ -235,3 +235,9 @@ startu, a auto potrafiło pchać ścianę bez końca. Zmiany:
   Kapsel, który dołącza do sesji ruszonej bez niego (spał, sesja z HA), dostaje nową
   kalibrację: auto stoi wtedy 1 s. Po zerwaniu zostaje stara kalibracja (auto jedzie).
   Dioda: po 3 nieudanych zapisach z rzędu 5 s przerwy, potem miga dalej.
+- **Uwięzione** (zgłoszenie: pod kanapą auto próbowało bez końca). `Reflex.streak` liczy
+  ucieczki z rzędu: kolejne zderzenie albo utknięcie w ciągu 6 s od końca poprzedniej
+  ucieczki (to samo okno co eskalacja) zwiększa licznik, dłuższa swobodna jazda go zeruje.
+  Ponad limit (domyślnie 8, encja „Próby ucieczki przed poddaniem się”, 0 = bez limitu):
+  koniec trybu kot, `last_error` i zdarzenie `trapped`. Kapsel przechodzi potem w czekanie
+  na przycisk, więc po wyciągnięciu auta wystarczy go nacisnąć.

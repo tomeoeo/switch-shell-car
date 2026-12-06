@@ -68,6 +68,9 @@ do dachu auta daje trybowi kot zmysł dotyku:
   rusza: ruszyło i po 0,4 s nie nabrało prędkości albo skręca i się nie obraca. Wtedy
   ucieczka w przeciwną stronę, od razu dłuższa niż po zwykłym zderzeniu. Wykrywanie jest nowe i może wymagać
   strojenia (dane w atrybutach „Szczyty powyżej 2 g”).
+- **Uwięzione** (np. pod kanapą): 8 ucieczek z rzędu, z których żadna nie dała 6 s
+  swobodnej jazdy, kończy tryb kot (zdarzenie `trapped`, np. do powiadomienia). Kapsel
+  czeka potem na przycisk, więc po wyciągnięciu auta wystarczy go nacisnąć.
 - **Przewrócone albo spada:** silnik staje od razu; po 10 s na boku sesja się kończy.
 - **Bateria** kapsla, mierzona w spoczynku po każdej sesji.
 
@@ -81,11 +84,12 @@ Nie dodawaj tego samego kapsla do integracji
 | Stan | śpi / czuwa / czeka na przycisk / łączenie / mierzy (atrybuty: ostatni błąd, sygnał RSSI, ostatnio słyszany, ostatnie wybudzenie) |
 | Bateria (%) | w spoczynku po każdej sesji; wymień ogniwo poniżej ~30% (słabe potrafi zawiesić kapsel) |
 | Przycisk (zdarzenie) | `wake` (naciśnięcie obudziło kapsel), `press` (w trakcie trybu kot albo czekania) |
-| Uderzenie (zdarzenie) | `wall` (`force_g`, `vector`), `stuck` (`direction`), `tipped`, `upright` |
+| Uderzenie (zdarzenie) | `wall` (`force_g`, `vector`), `stuck` (`direction`), `trapped` (`escapes`), `tipped`, `upright` |
 | Zderzenia, Utknięcia, Najmocniejsze zderzenie | z bieżącej albo ostatniej sesji |
 | Przycisk steruje trybem kot | włączone: naciśnięcie włącza tryb kot, naciśnięcie w trakcie go kończy |
 | Ucieczka po zderzeniu i utknięciu | wyłączone: zderzenia i utknięcia są tylko liczone |
 | Czekanie na przycisk po sesji | domyślnie 2 min, 0 = puszcza kapsel od razu |
+| Próby ucieczki przed poddaniem się | domyślnie 8, 0 = bez limitu |
 | Próg zderzenia | domyślnie 4,5 g: przyspieszenie w poziomie, od którego liczy się uderzenie |
 | Szczyty powyżej 2 g | diagnostyka: każdy szczyt w sesji i poziomy uczone przez wykrywanie utknięcia, do strojenia |
 
@@ -155,6 +159,23 @@ automation:
       - action: notify.notify
         data:
           message: "Autko ma {{ states('sensor.qcar_xxxxxx_bateria') }}% baterii"
+```
+
+Auto uwięzione (z Triki):
+
+```yaml
+automation:
+  - alias: "Autko utknęło"
+    triggers:
+      - trigger: state
+        entity_id: event.triki_uderzenie
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.to_state.attributes.event_type == 'trapped' }}"
+    actions:
+      - action: notify.notify
+        data:
+          message: "Autko utknęło (pewnie pod kanapą) i przestało jeździć"
 ```
 
 Identyfikatory encji zależą od nazwy auta i języka HA. Sprawdź je w ustawieniach urządzenia.

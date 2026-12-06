@@ -22,7 +22,7 @@ async def async_setup_entry(
             # wake: a press woke a sleeping cap; press: a press during cat mode
             TrikiEventEntity(car, "triki_button", ["wake", "press"]),
             # wall (force_g, vector), tipped, upright: only during cat mode
-            TrikiEventEntity(car, "triki_impact", ["wall", "stuck", "tipped", "upright"]),
+            TrikiEventEntity(car, "triki_impact", ["wall", "stuck", "trapped", "tipped", "upright"]),
         ]
     )
 

@@ -26,6 +26,7 @@ from custom_components.shell_rc.triki import (
     NUS_RX_UUID,
     NUS_TX_UUID,
     STOP,
+    TrikiEvent,
     start_command,
 )
 
@@ -344,6 +345,31 @@ async def test_triki_joins_a_session_started_without_it(hass: HomeAssistant, moc
     await car.async_stop_cat()
     await hass.async_block_till_done()
     assert triki.rx()[-1] == STOP
+
+
+async def test_trapped_under_the_sofa_ends_cat_mode(hass: HomeAssistant, mock_bluetooth) -> None:
+    car_client, triki = FakeClient(), FakeTriki()
+    adverts = Adverts()
+    adverts.fresh()
+    entry = await _setup(hass, car_client, triki, adverts)
+    car = entry.runtime_data
+    car.triki_linger_min = 0
+    await hass.services.async_call(
+        "number",
+        "set_value",
+        {"entity_id": _state(hass, "number", "triki_max_escapes").entity_id, "value": 2},
+        blocking=True,
+    )
+    car.async_start_cat(60)
+    await _until(lambda: car._reflex is not None)
+    for _ in range(3):  # stuck again and again, never free
+        car._on_triki_event(TrikiEvent("stuck", direction=1))
+    await _until(lambda: not car.cat_active)
+    await hass.async_block_till_done()
+    assert "uwiezione" in car.last_error
+    impact = _state(hass, "event", "triki_impact")
+    assert impact.attributes["event_type"] == "trapped" and impact.attributes["escapes"] == 2
+    assert car_client.disconnected and triki.rx()[-1] == STOP
 
 
 async def test_cat_without_triki_when_asleep(hass: HomeAssistant, mock_bluetooth) -> None:

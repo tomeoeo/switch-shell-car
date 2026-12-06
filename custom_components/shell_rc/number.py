@@ -23,7 +23,7 @@ async def async_setup_entry(
         CarNumber(car, "cat_max", 10, 100, 5, PERCENTAGE),
     ]
     if car.triki is not None:
-        entities += [TrikiThreshold(car), TrikiLinger(car)]
+        entities += [TrikiThreshold(car), TrikiLinger(car), TrikiMaxEscapes(car)]
     async_add_entities(entities)
 
 
@@ -115,4 +115,32 @@ class TrikiLinger(TrikiEntity, RestoreNumber):
 
     async def async_set_native_value(self, value: float) -> None:
         self.car.triki_linger_min = int(value)
+        self.async_write_ha_state()
+
+
+class TrikiMaxEscapes(TrikiEntity, RestoreNumber):
+    """Escapes in a row that get nowhere (under a sofa) before cat mode gives up. 0 = never."""
+
+    _attr_mode = NumberMode.BOX
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_native_min_value = 0
+    _attr_native_max_value = 50
+    _attr_native_step = 1
+
+    def __init__(self, car: ShellRcCar) -> None:
+        super().__init__(car, "triki_max_escapes")
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if (last := await self.async_get_last_number_data()) is not None and last.native_value is not None:
+            self.car.triki_max_escapes = int(last.native_value)
+
+    @property
+    def native_value(self) -> float:
+        return float(self.car.triki_max_escapes)
+
+    async def async_set_native_value(self, value: float) -> None:
+        self.car.triki_max_escapes = int(value)
+        if self.car._reflex is not None:  # noqa: SLF001 - takes effect in the running session too
+            self.car._reflex.max_escapes = int(value)  # noqa: SLF001
         self.async_write_ha_state()

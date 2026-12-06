@@ -267,3 +267,27 @@ def test_stuck_escape_starts_longer() -> None:
     r.on_wall(0, throttle=1, min_level=1)
     assert r.level == 1
     assert r.apply(NEUTRAL, 150 + 650).throttle == -1  # still reversing at 650 ms
+
+
+def test_gives_up_when_trapped() -> None:
+    r = Reflex(max_escapes=3)
+    t = 0
+    for _ in range(3):  # each one ends, and it is stuck again within 6 s
+        r.on_wall(t, throttle=1, min_level=1)
+        t += 4000
+        r.apply(NEUTRAL, t)
+    assert r.streak == 3 and not r.trapped
+    r.on_wall(t, throttle=1)
+    assert r.trapped
+    assert r.apply(NEUTRAL.__class__(1, 0, 50), t + 10) == NEUTRAL
+
+
+def test_free_spell_resets_the_count() -> None:
+    r = Reflex(max_escapes=2)
+    r.on_wall(0, 1)
+    r.apply(NEUTRAL, 3000)
+    r.on_wall(4000, 1)
+    r.apply(NEUTRAL, 8000)
+    r.on_wall(8000 + ESCALATE_WINDOW_MS + 1, 1)  # it drove free for a while in between
+    assert r.streak == 1 and not r.trapped
+    assert not Reflex(max_escapes=0).trapped

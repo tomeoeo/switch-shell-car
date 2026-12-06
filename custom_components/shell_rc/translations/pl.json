@@ -155,6 +155,9 @@
       },
       "triki_linger": {
         "name": "Czekanie na przycisk po sesji"
+      },
+      "triki_max_escapes": {
+        "name": "Próby ucieczki przed poddaniem się"
       }
     },
     "event": {
@@ -176,6 +179,7 @@
             "state": {
               "wall": "Ściana",
               "stuck": "Utknęło",
+              "trapped": "Uwięzione",
               "tipped": "Przewrócone",
               "upright": "Z powrotem na kołach"
             }

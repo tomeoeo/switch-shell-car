@@ -68,6 +68,9 @@ to the car's roof gives cat mode a sense of touch:
   doesn't move: it started and gained no speed within 0.4 s, or it steers and doesn't
   turn. Then it escapes the other way, longer than after a plain hit. This detection is new and may
   need tuning (data in the "Peaks above 2 g" attributes).
+- **Trapped** (e.g. under a sofa): 8 escapes in a row, none of which gave 6 s of free
+  driving, end cat mode (a `trapped` event, e.g. for a notification). The cap then waits for
+  its button, so once you pull the car out, a press starts it again.
 - **Tipped over or falling:** the motor stops at once; after 10 s on its side the session
   ends.
 - **Battery** of the cap, measured at rest after each session.
@@ -82,11 +85,12 @@ integration: it would keep it connected.
 | State | asleep / awake / waiting for the button / connecting / measuring (attributes: last error, signal RSSI, last heard, last wake-up) |
 | Battery (%) | at rest after each session; replace the cell below ~30% (a weak cell can freeze the cap) |
 | Button (event) | `wake` (a press woke it), `press` (during cat mode or the wait) |
-| Impact (event) | `wall` (`force_g`, `vector`), `stuck` (`direction`), `tipped`, `upright` |
+| Impact (event) | `wall` (`force_g`, `vector`), `stuck` (`direction`), `trapped` (`escapes`), `tipped`, `upright` |
 | Wall hits, Stuck, Strongest hit | from the current or last session |
 | Button controls cat mode | on: a press starts cat mode, a press during it stops it |
 | Escape after a hit or getting stuck | off: hits and getting stuck are only counted |
 | Wait for the button after a session | 2 min by default, 0 = let the cap go at once |
+| Escapes before giving up | 8 by default, 0 = no limit |
 | Wall hit threshold | 4.5 g by default: horizontal acceleration that counts as a hit |
 | Peaks above 2 g | diagnostics: every peak in the session and the levels the stuck detection learned, for tuning |
 
@@ -156,6 +160,23 @@ automation:
       - action: notify.notify
         data:
           message: "The car has {{ states('sensor.qcar_xxxxxx_battery') }}% battery"
+```
+
+The car got trapped (with a Triki):
+
+```yaml
+automation:
+  - alias: "Car trapped"
+    triggers:
+      - trigger: state
+        entity_id: event.triki_impact
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.to_state.attributes.event_type == 'trapped' }}"
+    actions:
+      - action: notify.notify
+        data:
+          message: "The car got stuck (under the sofa?) and stopped"
 ```
 
 Entity IDs depend on the car name and the HA language. Check them in the device settings.

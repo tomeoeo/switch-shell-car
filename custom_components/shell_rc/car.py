@@ -31,7 +31,7 @@ from .const import (
     VISIBLE_WINDOW_S,
 )
 from .protocol import BATTERY_UUID, CONTROL_UUID, Autopilot, Codec, DriveCmd, SteerAssist, neutral
-from .triki import DEFAULT_THRESHOLD_G, Reflex, TrikiEvent
+from .triki import DEFAULT_MAX_ESCAPES, DEFAULT_THRESHOLD_G, Reflex, TrikiEvent
 from .triki_link import DEFAULT_LINGER_MIN, TrikiLink
 
 _LOGGER = logging.getLogger(__name__)
@@ -106,6 +106,7 @@ class ShellRcCar:
         self.triki_react = True
         self.triki_threshold = DEFAULT_THRESHOLD_G
         self.triki_linger_min = DEFAULT_LINGER_MIN
+        self.triki_max_escapes = DEFAULT_MAX_ESCAPES
         self.triki_in_session = False
         self._triki_hold_until = 0.0
         self._reflex: Reflex | None = None
@@ -383,7 +384,7 @@ class ShellRcCar:
                 self._last_cmd = neutral(self.lights)
                 triki_open = await self._open_triki(client)
                 triki_used = self.triki is not None
-                self._reflex = Reflex(cruise_max=self.cat_max) if triki_open else None
+                self._reflex = self._new_reflex() if triki_open else None
                 if triki_open:
                     await self._hold_neutral(client, TRIKI_CALIBRATION_S)
                 elif self.triki is not None:
@@ -418,6 +419,15 @@ class ShellRcCar:
                         if reflex.give_up(now_ms):
                             _LOGGER.info("%s: tipped over for 10 s, ending cat mode", self.name)
                             self.last_error = "auto przewrocone, koniec trybu kot"
+                            break
+                        if reflex.trapped:
+                            _LOGGER.info(
+                                "%s: %s escapes in a row got nowhere, ending cat mode", self.name, reflex.max_escapes
+                            )
+                            self.last_error = (
+                                f"auto uwiezione ({reflex.max_escapes} ucieczek bez skutku), koniec trybu kot"
+                            )
+                            self._fire("triki_impact", "trapped", {"escapes": reflex.max_escapes})
                             break
                     cmd = steer.apply(cmd, now_ms)
                     if time.monotonic() < self._triki_hold_until:
@@ -491,6 +501,9 @@ class ShellRcCar:
             await self._write(client, neutral(self.lights))
             await asyncio.sleep(FRAME_INTERVAL_S)
 
+    def _new_reflex(self) -> Reflex:
+        return Reflex(cruise_max=self.cat_max, max_escapes=self.triki_max_escapes)
+
     def _drive(self) -> tuple[int, int]:
         return self._last_cmd.throttle, self._last_cmd.steer
 
@@ -508,7 +521,7 @@ class ShellRcCar:
         self.triki_in_session = linked
         if linked:
             if self._reflex is None:
-                self._reflex = Reflex(cruise_max=self.cat_max)
+                self._reflex = self._new_reflex()
             if fresh:
                 self._triki_hold_until = time.monotonic() + TRIKI_JOIN_HOLD_S
             _LOGGER.info("%s: Triki %s", self.name, "joined cat mode" if fresh else "back in cat mode")

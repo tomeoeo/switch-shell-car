@@ -518,6 +518,7 @@ ESCAPE_MIN_SPEED = 50
 ESCAPE_MAX_SPEED = 80
 ESCALATE_WINDOW_MS = 6000  # a hit this soon after the last escape: it was too weak
 TIPPED_GIVE_UP_MS = 10_000  # the car can't right itself
+DEFAULT_MAX_ESCAPES = 8  # escapes in a row (each within 6 s of the last) before giving up
 
 
 @dataclass
@@ -531,8 +532,11 @@ class Reflex:
     """
 
     cruise_max: int = 60  # the cat's upper speed
+    max_escapes: int = DEFAULT_MAX_ESCAPES  # 0 = never give up
     level: int = 0
     escapes: int = 0
+    streak: int = 0  # escapes in a row, none of which got it free for 6 s
+    trapped: bool = False  # under a sofa and the like: stop trying
     paused: bool = False
     _steps: list[tuple[DriveCmd, int]] = field(default_factory=list)  # (cmd, until_ms)
     _side: int = 1
@@ -547,9 +551,16 @@ class Reflex:
     def on_wall(self, now_ms: int, throttle: int, min_level: int = 0) -> None:
         if self.paused:
             return
+        if self.trapped:
+            return
         recent = self.active or (
             self._last_end_ms is not None and now_ms - self._last_end_ms <= ESCALATE_WINDOW_MS
         )
+        self.streak = self.streak + 1 if recent else 1
+        if self.max_escapes and self.streak > self.max_escapes:
+            self.trapped = True
+            self._steps = []
+            return
         if recent:
             self.level = min(self.level + 1, len(ESCAPE_LEVELS) - 1)
             if self.level == len(ESCAPE_LEVELS) - 1:
@@ -585,7 +596,7 @@ class Reflex:
 
     def apply(self, cmd: DriveCmd, now_ms: int) -> DriveCmd:
         """The command to send instead of the autopilot's, if any."""
-        if self.paused:
+        if self.paused or self.trapped:
             return replace(NEUTRAL, lights=cmd.lights)
         while self._steps and now_ms >= self._steps[0][1]:
             self._steps.pop(0)

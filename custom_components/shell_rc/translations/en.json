@@ -155,6 +155,9 @@
       },
       "triki_linger": {
         "name": "Wait for the button after a session"
+      },
+      "triki_max_escapes": {
+        "name": "Escapes before giving up"
       }
     },
     "event": {
@@ -176,6 +179,7 @@
             "state": {
               "wall": "Wall",
               "stuck": "Stuck",
+              "trapped": "Trapped",
               "tipped": "Tipped over",
               "upright": "Back on wheels"
             }

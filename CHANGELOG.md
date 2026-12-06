@@ -19,6 +19,8 @@ Home Assistant only; the Switch app is unchanged (still 1.1.0).
 - Stuck detection: when the car pushes without moving (a slow touch of a wall, wedged;
   it starts and gains no speed, or steers and doesn't turn), it escapes the other way,
   longer than after a hit. New, may need tuning.
+- Trapped (under a sofa): after 8 escapes in a row that get nowhere (adjustable, 0 = no
+  limit) cat mode ends with a `trapped` event, instead of trying forever.
 - The cap comes and goes during a session: cat mode drives on without it (out of range,
   a stream that stopped) and takes it back whenever it advertises, for the whole session.
   A session started from HA while the cap slept takes it in when it is pressed. The LED no
@@ -39,6 +41,8 @@ Home Assistant only; the Switch app is unchanged (still 1.1.0).
 - Wykrywanie utknięcia: gdy auto pcha, a się nie rusza (wolny wjazd w ścianę, zaklinowanie;
   rusza i nie nabiera prędkości albo skręca i się nie obraca), ucieka w przeciwną stronę,
   dłużej niż po zderzeniu. Nowe, może wymagać strojenia.
+- Uwięzione (pod kanapą): po 8 ucieczkach z rzędu bez skutku (do ustawienia, 0 = bez
+  limitu) tryb kot się kończy ze zdarzeniem `trapped`, zamiast próbować w nieskończoność.
 - Kapsel może znikać w trakcie sesji: tryb kot jeździ dalej bez niego (poza zasięgiem,
   ustały strumień) i bierze go z powrotem, gdy tylko się ogłosi, przez całą sesję. Sesja
   włączona z HA przy śpiącym kapslu dołącza go po naciśnięciu. Dioda nie przestaje już migać
