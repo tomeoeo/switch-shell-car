@@ -115,10 +115,14 @@ The button does nothing? Check in order:
    ESPHome proxy closer helps) or the cell is weak (a CR2032 below ~2.8 V).
 3. Woken up, but the car doesn't move: see the car's *State* (is the car on and in range?)
    and whether the cap is also in the Żabka Triki integration.
-4. The LED stopped blinking mid-session: the **Link drops** and **Last error** attributes
+4. The LED stays lit or stopped blinking mid-session: the link to the cap went down (a lit
+   LED stays lit until the cap sleeps, ~3 min). The **Link drops** and **Last error** attributes
    of *State* tell whether the link went down. The car drives on without the cap and HA
    links it again as soon as it advertises. Frequent drops usually mean a weak cell or
    range; a cap out of range for more than ~3 min falls asleep and comes back with a press.
+   If the car stands too, it lost its link as well: see the car's *Status* (`link_drops`,
+   last error). Both ride together, so a far room usually takes both; a Bluetooth proxy
+   there helps.
 Measurements and design: [triki-wyniki.md](research/triki-wyniki.md),
 [triki-integracja.md](research/triki-integracja.md) (Polish).
 
@@ -190,6 +194,9 @@ Entity IDs depend on the car name and the HA language. Check them in the device 
 - **Status "Unreachable" / "Error" when cat mode starts:** the car is connected to another
   device (Switch, phone), switched off, or out of range.
 - **The session cuts out:** weak signal or low battery (below ~15% the module drops the link).
+  When the link drops mid-session, the car stops (its watchdog) and HA reconnects for up
+  to 15 s, through whichever adapter or proxy hears it best now; the *Status* attribute
+  `link_drops` counts it. Only if that fails does cat mode end ("Unreachable").
 - **"Characteristic … was not found" in the log:** the car returned an incomplete service
   list. Since 1.1.1 the integration clears its cache and retries by itself; before that only
   an HA restart helped.

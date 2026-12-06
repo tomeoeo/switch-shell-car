@@ -130,7 +130,7 @@ class StatusSensor(ShellRcEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, str | None]:
-        return {"last_error": self.car.last_error}
+        return {"last_error": self.car.last_error, "link_drops": self.car.link_drops}
 
 
 class TrikiStateSensor(TrikiEntity, SensorEntity):

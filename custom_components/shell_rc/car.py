@@ -45,7 +45,8 @@ STATUS_ERROR = "error"
 
 
 TRIKI_CALIBRATION_S = 0.5
-TRIKI_JOIN_HOLD_S = 1.0  # joining a running session: stop so it can calibrate  # the car stands still while the cap measures gravity
+TRIKI_JOIN_HOLD_S = 1.0  # joining a running session: stop so it can calibrate
+CAR_RECONNECT_S = 15.0  # the car dropped out of cat mode: try to get it back this long  # the car stands still while the cap measures gravity
 
 
 class CarUnreachable(Exception):
@@ -109,6 +110,7 @@ class ShellRcCar:
         self.triki_max_escapes = DEFAULT_MAX_ESCAPES
         self.triki_in_session = False
         self._triki_hold_until = 0.0
+        self.link_drops = 0  # car links lost in the current or last cat session
         self._reflex: Reflex | None = None
         self._last_cmd: DriveCmd = neutral()
         self._session_t0 = 0.0
@@ -380,6 +382,7 @@ class ShellRcCar:
             async with self._session_lock:
                 client = await self._connect()
                 self.status = STATUS_CAT
+                self.link_drops = 0
                 self._session_t0 = time.monotonic()
                 self._last_cmd = neutral(self.lights)
                 triki_open = await self._open_triki(client)
@@ -408,7 +411,13 @@ class ShellRcCar:
                 )
                 next_t = time.monotonic()
                 last_left = -1
-                while not self._stop_cat.is_set() and client.is_connected:
+                while not self._stop_cat.is_set():
+                    if not client.is_connected:
+                        # Its watchdog has stopped it already; get it back (a nearer proxy, too).
+                        client = await self._resume_car(client)
+                        if client is None:
+                            break
+                        next_t = time.monotonic()
                     now_ms = int((time.monotonic() - start) * 1000)
                     cmd = pilot.update(now_ms, self.lights)
                     reflex = self._reflex
@@ -442,7 +451,7 @@ class ShellRcCar:
                         self._changed()
                     next_t += FRAME_INTERVAL_S
                     await asyncio.sleep(max(0.0, next_t - time.monotonic()))
-                if not client.is_connected and not pilot.done:
+                if client is not None and not client.is_connected and not pilot.done:
                     raise CarUnreachable("polaczenie zerwane w trakcie trybu kot")
                 self.status = STATUS_IDLE
         except asyncio.CancelledError:
@@ -467,6 +476,35 @@ class ShellRcCar:
 
     # ------------------------------------------------------------------
     # Triki
+
+    async def _resume_car(self, old: BleakClient) -> BleakClient | None:
+        """Reconnect the car mid-session; None if stopped meanwhile. Raises CarUnreachable."""
+        self.link_drops += 1
+        self._last_cmd = neutral(self.lights)  # it stands: the Triki must not take it for stuck
+        self.last_error = "polaczenie z autem zerwane, lacze ponownie"
+        _LOGGER.info("%s: link lost during cat mode, reconnecting", self.name)
+        self._changed()
+        try:
+            await old.disconnect()
+        except Exception:  # noqa: BLE001
+            pass
+        deadline = time.monotonic() + CAR_RECONNECT_S
+        while not self._stop_cat.is_set():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise CarUnreachable("polaczenie z autem zerwane w trakcie trybu kot (poza zasiegiem?)")
+            try:
+                client = await asyncio.wait_for(self._connect(), left)
+            except Exception as err:  # noqa: BLE001 - any BLE failure: try again until the deadline
+                _LOGGER.debug("%s: reconnect: %s", self.name, err)
+                await asyncio.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+                continue
+            self.status = STATUS_CAT
+            self.last_error = f"polaczenie z autem zerwane ({self.link_drops}x), odzyskane"
+            self._changed()
+            _LOGGER.info("%s: back in cat mode", self.name)
+            return client
+        return None
 
     async def _open_triki(self, client: BleakClient) -> bool:
         """Connect the cap after the car; a session runs fine without it.

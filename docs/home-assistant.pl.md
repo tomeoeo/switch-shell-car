@@ -114,10 +114,14 @@ Przycisk nic nie robi? Sprawdź po kolei:
    Bluetooth (pomaga proxy ESPHome bliżej) albo słabe ogniwo (CR2032 poniżej ~2,8 V).
 3. Wybudzenie jest, a auto nie rusza: zobacz *Stan* auta (auto włączone i w zasięgu?)
    i czy ten kapsel nie jest też w integracji Żabka Triki.
-4. Dioda przestała migać w trakcie sesji: atrybuty **Zerwania połączenia** i **Ostatni
+4. Dioda świeci ciągle albo przestała migać w trakcie sesji: połączenie z kapslem padło
+   (zapalona zostaje zapalona, aż kapsel zaśnie, ~3 min). Atrybuty **Zerwania połączenia** i **Ostatni
    błąd** w *Stan* mówią, czy połączenie padło. Auto jeździ wtedy dalej bez kapsla, a HA
    łączy się znowu, gdy tylko kapsel się ogłosi. Częste zerwania to zwykle słabe ogniwo
    albo zasięg; kapsel poza zasięgiem dłużej niż ~3 min zaśnie i wróci po naciśnięciu.
+   Jeśli auto też stoi, to ono również straciło połączenie: zobacz *Stan* auta
+   (`link_drops`, ostatni błąd). Jeżdżą razem, więc daleki pokój zwykle zabiera oba;
+   pomaga proxy Bluetooth w tym pokoju.
 Pomiary i projekt: [triki-wyniki.md](research/triki-wyniki.md),
 [triki-integracja.md](research/triki-integracja.md).
 
@@ -189,6 +193,10 @@ Identyfikatory encji zależą od nazwy auta i języka HA. Sprawdź je w ustawien
 - **Stan „Niedostępne” / „Błąd” przy starcie trybu kot:** auto jest połączone z innym
   urządzeniem (Switch, telefon), wyłączone albo poza zasięgiem.
 - **Sesja się urywa:** słaby sygnał albo słaba bateria (poniżej ~15% moduł zrywa łącze).
+  Gdy połączenie padnie w trakcie sesji, auto staje (jego watchdog), a HA łączy się ponownie
+  przez 15 s, przez ten adapter albo proxy, który teraz słyszy je najlepiej; atrybut
+  `link_drops` w *Stan* to liczy. Dopiero gdy się nie uda, tryb kot się kończy
+  („Nieosiągalne”).
 - **„Characteristic … was not found” w logu:** auto zwróciło niepełną listę usług. Od 1.1.1
   integracja sama czyści cache i próbuje ponownie; wcześniej pomagał tylko restart HA.
 

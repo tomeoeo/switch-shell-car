@@ -36,6 +36,12 @@ from test_triki import chunks, frame
 TRIKI = "D1:22:33:44:55:66"
 
 
+def _state_car(hass: HomeAssistant, key: str):
+    entity_id = er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{ADDRESS}_{key}")
+    assert entity_id, f"no sensor with key {key}"
+    return hass.states.get(entity_id)
+
+
 def _state(hass: HomeAssistant, domain: str, key: str):
     """Triki entities are keyed by the cap's address."""
     entity_id = er.async_get(hass).async_get_entity_id(domain, DOMAIN, f"{TRIKI}_{key}")
@@ -152,6 +158,7 @@ async def _setup(hass: HomeAssistant, car: FakeClient, triki: FakeTriki | None, 
                 raise car_mod.CarUnreachable("no triki")
             triki.is_connected, triki.disconnected = True, False
             return triki
+        car.is_connected, car.disconnected = True, False
         return car
 
     patches = [
@@ -370,6 +377,40 @@ async def test_trapped_under_the_sofa_ends_cat_mode(hass: HomeAssistant, mock_bl
     impact = _state(hass, "event", "triki_impact")
     assert impact.attributes["event_type"] == "trapped" and impact.attributes["escapes"] == 2
     assert car_client.disconnected and triki.rx()[-1] == STOP
+
+
+async def test_car_dropped_mid_session_comes_back(hass: HomeAssistant, mock_bluetooth) -> None:
+    car_client = FakeClient()
+    entry = await _setup(hass, car_client, FakeTriki(), Adverts())
+    car = entry.runtime_data
+    car.triki_linger_min = 0
+    car.async_start_cat(60)
+    await _until(lambda: car.status == "cat")
+    car_client.is_connected = False  # the link went (interference, a far adapter)
+    car._on_disconnect(car_client)
+    await _until(lambda: car.link_drops == 1 and car.status == "cat" and car_client.is_connected)
+    assert car.cat_active and "odzyskane" in car.last_error
+    status = _state_car(hass, "status")
+    assert status.attributes["link_drops"] == 1
+    await car.async_stop_cat()
+    await hass.async_block_till_done()
+    assert car.status == "idle"
+
+
+async def test_car_out_of_range_ends_cat_mode(hass: HomeAssistant, mock_bluetooth) -> None:
+    car_client = FakeClient()
+    entry = await _setup(hass, car_client, FakeTriki(), Adverts())
+    car = entry.runtime_data
+    car.triki_linger_min = 0
+    with patch.object(car_mod, "CAR_RECONNECT_S", 0.3):
+        car.async_start_cat(60)
+        await _until(lambda: car.status == "cat")
+        with patch.object(car_mod.bluetooth, "async_ble_device_from_address", return_value=None):
+            car_client.is_connected = False
+            car._on_disconnect(car_client)
+            await _until(lambda: not car.cat_active)
+    await hass.async_block_till_done()
+    assert car.status == "unreachable" and "poza zasiegiem" in car.last_error
 
 
 async def test_cat_without_triki_when_asleep(hass: HomeAssistant, mock_bluetooth) -> None:
