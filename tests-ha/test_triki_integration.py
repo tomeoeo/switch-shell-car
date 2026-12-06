@@ -382,6 +382,7 @@ async def test_trapped_under_the_sofa_ends_cat_mode(hass: HomeAssistant, mock_bl
     await _until(lambda: not car.cat_active)
     await hass.async_block_till_done()
     assert "uwiezione" in car.last_error
+    assert any("triki stuck forward" in line and "streak" in line for line in car.journal.items())
     assert _cat_switch(hass).attributes["last_end"] == "trapped"
     impact = _state(hass, "event", "triki_impact")
     assert impact.attributes["event_type"] == "trapped" and impact.attributes["escapes"] == 2

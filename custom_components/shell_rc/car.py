@@ -664,6 +664,9 @@ class ShellRcCar:
             reflex.on_tipped(now_ms)  # safety: always, even with reactions off
         elif ev.kind == "upright" and reflex is not None:
             reflex.on_upright(now_ms)
+        detail = f" {ev.force_g:.1f} g" if ev.kind == "wall" else f" {attrs['direction']}" if ev.kind == "stuck" else ""
+        level = f", escape level {reflex.level}, streak {reflex.streak}" if reflex is not None else ""
+        self._note(f"triki {ev.kind}{detail} at {now_ms / 1000:.1f} s{level}")
         self._fire("triki_impact", ev.kind, attrs)
         self._changed()
 
