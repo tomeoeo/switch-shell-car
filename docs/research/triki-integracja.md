@@ -226,3 +226,12 @@ startu, a auto potrafiło pchać ścianę bez końca. Zmiany:
   - Reakcja: ta sama ucieczka co po zderzeniu, w przeciwną stronę, ale od poziomu 1
     (700 ms cofania zamiast 400: auto już stoi przy ścianie), z eskalacją.
   - Wyuczone poziomy są w atrybutach „Szczyty powyżej 2 g”, do strojenia progów.
+- **Kapsel znika i wraca w trakcie sesji** (zgłoszenie: dioda zgasła w połowie, tryb kot
+  jechał dalej). Wcześniej HA próbował 3 razy po 15 s i dalej jechał bez Triki do końca.
+  Teraz jedna pętla przez całą sesję (co 1 s): połączenie bez danych > 3 s zrywa, a gdy
+  kapsel nie jest połączony, ale się ogłasza (świeże ogłoszenie ≤ 5 s), łączy go znowu
+  (po nieudanej próbie czeka 5 s). Bez kapsla jest „głupi tryb”: autopilot bez odruchów,
+  a pauza po przewróceniu jest zdejmowana (nie widać, czy auto wróciło na koła).
+  Kapsel, który dołącza do sesji ruszonej bez niego (spał, sesja z HA), dostaje nową
+  kalibrację: auto stoi wtedy 1 s. Po zerwaniu zostaje stara kalibracja (auto jedzie).
+  Dioda: po 3 nieudanych zapisach z rzędu 5 s przerwy, potem miga dalej.

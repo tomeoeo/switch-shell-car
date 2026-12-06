@@ -44,7 +44,8 @@ STATUS_UNREACHABLE = "unreachable"
 STATUS_ERROR = "error"
 
 
-TRIKI_CALIBRATION_S = 0.5  # the car stands still while the cap measures gravity
+TRIKI_CALIBRATION_S = 0.5
+TRIKI_JOIN_HOLD_S = 1.0  # joining a running session: stop so it can calibrate  # the car stands still while the cap measures gravity
 
 
 class CarUnreachable(Exception):
@@ -106,6 +107,7 @@ class ShellRcCar:
         self.triki_threshold = DEFAULT_THRESHOLD_G
         self.triki_linger_min = DEFAULT_LINGER_MIN
         self.triki_in_session = False
+        self._triki_hold_until = 0.0
         self._reflex: Reflex | None = None
         self._last_cmd: DriveCmd = neutral()
         self._session_t0 = 0.0
@@ -372,6 +374,7 @@ class ShellRcCar:
     async def _run_cat(self, seconds: int) -> None:
         client: BleakClient | None = None
         triki_open = False
+        triki_used = False  # linked or followed in this session
         try:
             async with self._session_lock:
                 client = await self._connect()
@@ -379,9 +382,15 @@ class ShellRcCar:
                 self._session_t0 = time.monotonic()
                 self._last_cmd = neutral(self.lights)
                 triki_open = await self._open_triki(client)
-                reflex = self._reflex = Reflex(cruise_max=self.cat_max) if triki_open else None
+                triki_used = self.triki is not None
+                self._reflex = Reflex(cruise_max=self.cat_max) if triki_open else None
                 if triki_open:
                     await self._hold_neutral(client, TRIKI_CALIBRATION_S)
+                elif self.triki is not None:
+                    # Drive without it; it joins once it advertises (pressed, back in range).
+                    self.triki.async_follow(
+                        self._on_triki_event, self._drive, self.triki_threshold, self._on_triki_link
+                    )
                 start = self._session_t0
                 now_ms = int((time.monotonic() - start) * 1000)
                 pilot = Autopilot(
@@ -401,6 +410,7 @@ class ShellRcCar:
                 while not self._stop_cat.is_set() and client.is_connected:
                     now_ms = int((time.monotonic() - start) * 1000)
                     cmd = pilot.update(now_ms, self.lights)
+                    reflex = self._reflex
                     if reflex is not None:
                         cmd = reflex.apply(cmd, now_ms)
                         if reflex.take_finished():
@@ -410,6 +420,8 @@ class ShellRcCar:
                             self.last_error = "auto przewrocone, koniec trybu kot"
                             break
                     cmd = steer.apply(cmd, now_ms)
+                    if time.monotonic() < self._triki_hold_until:
+                        cmd = neutral(self.lights)  # the cap calibrates on a still car
                     self._last_cmd = cmd
                     await self._write(client, cmd)
                     if pilot.done:
@@ -437,8 +449,9 @@ class ShellRcCar:
             self._reflex = None
             self.triki_in_session = False
             self._changed()
-            if triki_open and self.triki is not None:
-                # Keep listening for the next press, then STOP, resting battery, disconnect.
+            if triki_used and self.triki is not None:
+                # Linked: keep listening for the next press, then STOP, resting battery,
+                # disconnect. Not linked: just stop following it.
                 await self.triki.async_linger(self.triki_linger_min * 60, self._on_triki_listen_press)
                 self._changed()
 
@@ -454,7 +467,7 @@ class ShellRcCar:
             return False
         feeder = asyncio.create_task(self._hold_neutral(client, 30.0))
         try:
-            await self.triki.async_open(self._on_triki_event, self._drive, self.triki_threshold)
+            await self.triki.async_open(self._on_triki_event, self._drive, self.triki_threshold, self._on_triki_link)
         except asyncio.CancelledError:
             raise
         except Exception as err:  # noqa: BLE001 - cat mode goes on without impact detection
@@ -488,6 +501,21 @@ class ShellRcCar:
         if self.triki_button_cat and not self.cat_active:
             _LOGGER.info("%s: Triki button, starting cat mode", self.name)
             self.async_start_cat()
+
+    @callback
+    def _on_triki_link(self, linked: bool, fresh: bool) -> None:
+        """The cap dropped out of the session or came (back) into it."""
+        self.triki_in_session = linked
+        if linked:
+            if self._reflex is None:
+                self._reflex = Reflex(cruise_max=self.cat_max)
+            if fresh:
+                self._triki_hold_until = time.monotonic() + TRIKI_JOIN_HOLD_S
+            _LOGGER.info("%s: Triki %s", self.name, "joined cat mode" if fresh else "back in cat mode")
+        elif (reflex := self._reflex) is not None and reflex.paused:
+            # It can't tell any more whether the car is back on its wheels.
+            reflex.on_upright(int((time.monotonic() - self._session_t0) * 1000))
+        self._changed()
 
     @callback
     def _on_triki_listen_press(self) -> None:

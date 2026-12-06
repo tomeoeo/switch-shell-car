@@ -9,6 +9,10 @@ Measured on firmware 3.2.1-A (docs/research/triki-wyniki.md):
 So a press is seen only while the cap sleeps. After a session the link is kept
 for a while instead (listening), so the next press is read from the stream.
 
+During a session the cap comes and goes (range, a weak cell): cat mode drives on
+without it and links it again whenever it advertises, also when it was asleep
+at the start and is pressed later.
+
 Home Assistant calls advertisement callbacks only when the advertised data
 changes, which never happens here, so the last advertisement time is polled.
 Timings that keep false wake-ups away come from github.com/elenium3/ha-triki.
@@ -72,8 +76,7 @@ BATTERY_WAIT_S = 10.0  # it re-measures only after STOP and pushes the value
 BATTERY_SETTLE_S = 3.0  # the first value after STOP can still be the loaded one
 BLINK_ON_S = 0.5
 BLINK_OFF_S = 1.5
-MAX_RECONNECTS = 3
-RECONNECT_WAIT_S = 15.0
+RETRY_S = 5.0  # a failed (re)link: try again after this, if it still advertises
 DUP_S = 0.003  # identical chunks closer than this are one notification (seen via proxies)
 DEFAULT_LINGER_MIN = 2  # listening for the button after a session
 LISTEN_EVERY_S = 4.0  # while listening: a short LED flash this often
@@ -136,7 +139,10 @@ class TrikiLink:
         self._last_chunk = b""
         self._last_chunk_at = 0.0
         self._last_data_at = 0.0
-        self._watch: asyncio.Task | None = None
+        self._keep: asyncio.Task | None = None
+        self._retry_at = 0.0
+        self._threshold = 4.5
+        self._on_link: Callable[[bool, bool], None] | None = None  # (linked, fresh calibration)
         self.drops = 0  # links lost (or streams died) in the current or last session
         self._unsubs: list[CALLBACK_TYPE] = []
         self._tasks: set[asyncio.Task] = set()
@@ -160,9 +166,9 @@ class TrikiLink:
         if self._linger is not None:
             self._linger.cancel()
             self._linger = None
-        if self._watch is not None:
-            self._watch.cancel()
-            self._watch = None
+        if self._keep is not None:
+            self._keep.cancel()
+            self._keep = None
         client = self._client
         if client is not None:
             try:
@@ -246,24 +252,16 @@ class TrikiLink:
         on_event: Callable[[TrikiEvent], None],
         drive: Callable[[], tuple[int, int]],
         threshold_g: float,
+        on_link: Callable[[bool, bool], None] | None = None,
     ) -> None:
         """Connect and start the stream (or take over a listening link).
 
-        Raises TrikiUnavailable (or BLE errors).
+        Raises TrikiUnavailable (or BLE errors); then call async_follow.
         """
         listening = self.state == STATE_LISTENING and self._client is not None and self._client.is_connected
         if not listening and not self.awake_now():
-            raise TrikiUnavailable("Triki spi (nacisnij przycisk)")
-        if self._linger is not None:
-            self._linger.cancel()
-            self._linger = None
-        self._session = True
-        self.reconnects = 0
-        self.drops = 0
-        self.last_error = None
-        self._on_event = on_event
-        self._on_press = None
-        self._drive = drive
+            raise TrikiUnavailable("Triki spi (nacisnij przycisk, dolaczy do sesji)")
+        self._begin(on_event, drive, threshold_g, on_link)
         self.detector = ImpactDetector(threshold_g, stuck=True)
         if listening:
             self.state = STATE_STREAMING
@@ -274,10 +272,42 @@ class TrikiLink:
             except BaseException:
                 self._session = False
                 raise
+        self._start_tasks()
+
+    def async_follow(
+        self,
+        on_event: Callable[[TrikiEvent], None],
+        drive: Callable[[], tuple[int, int]],
+        threshold_g: float,
+        on_link: Callable[[bool, bool], None] | None = None,
+    ) -> None:
+        """A session started without the cap (asleep, out of range): link it once it shows up."""
+        last_error = self.last_error
+        self._begin(on_event, drive, threshold_g, on_link)
+        self.last_error = last_error
+        self.detector = None  # calibrated when it joins
+        self._start_tasks()
+
+    def _begin(self, on_event, drive, threshold_g, on_link) -> None:
+        if self._linger is not None:
+            self._linger.cancel()
+            self._linger = None
+        self._session = True
+        self.reconnects = 0
+        self.drops = 0
+        self.last_error = None
+        self._retry_at = 0.0
+        self._on_event = on_event
+        self._on_press = None
+        self._drive = drive
+        self._threshold = threshold_g
+        self._on_link = on_link
+
+    def _start_tasks(self) -> None:
         self._blink = self.hass.async_create_background_task(self._blink_loop(), f"shell_rc triki led {self.address}")
-        if self._watch is None or self._watch.done():
-            self._watch = self.hass.async_create_background_task(
-                self._watch_loop(), f"shell_rc triki watch {self.address}"
+        if self._keep is None or self._keep.done():
+            self._keep = self.hass.async_create_background_task(
+                self._keep_loop(), f"shell_rc triki keep {self.address}"
             )
 
     async def _connect_and_stream(self) -> None:
@@ -390,9 +420,10 @@ class TrikiLink:
         if self._linger is not None:
             self._linger.cancel()
             self._linger = None
-        if self._watch is not None:  # no data after STOP is expected
-            self._watch.cancel()
-            self._watch = None
+        self._on_link = None
+        if self._keep is not None:  # no data after STOP is expected
+            self._keep.cancel()
+            self._keep = None
         if self._blink is not None:
             self._blink.cancel()
             self._blink = None
@@ -453,7 +484,7 @@ class TrikiLink:
 
     @callback
     def _link_lost(self, why: str) -> None:
-        """Mid-session: reconnect (a few times). While listening: just let go."""
+        """Mid-session: cat mode drives on without it until it is back. Listening: let go."""
         if self._linger is not None:
             self._linger.cancel()
             self._linger = None
@@ -462,45 +493,59 @@ class TrikiLink:
         if not self._session:
             return
         self.drops += 1
-        if self.reconnects < MAX_RECONNECTS:
-            self.reconnects += 1
-            self.last_error = f"{why}, ponawiam ({self.reconnects})"
-            task = self.hass.async_create_background_task(self._reconnect(), f"shell_rc triki reconnect {self.address}")
-            self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
-        else:
-            self.last_error = f"{why}, dalej bez Triki"
+        self.last_error = f"{why}, jazda bez Triki do powrotu"
         _LOGGER.info("%s: %s", self.name, self.last_error)
+        if self._on_link is not None:
+            self._on_link(False, False)
         self._on_change()
 
-    async def _watch_loop(self) -> None:
-        """A link can stay up while the cap stops sending: drop it and reconnect."""
+    async def _keep_loop(self) -> None:
+        """For the whole session (and while listening after it).
+
+        - A link can stay up while the cap stops sending: drop it.
+        - Not linked but advertising (back in range, pressed): link it again.
+        """
         while self._session or self.state == STATE_LISTENING:
             await asyncio.sleep(WATCH_S)
             client = self._client
-            if client is None or self.state not in (STATE_STREAMING, STATE_LISTENING):
+            if client is not None:
+                if (
+                    self.state in (STATE_STREAMING, STATE_LISTENING)
+                    and time.monotonic() - self._last_data_at > STREAM_LOST_S
+                ):
+                    self._client = None  # the disconnect callback ignores clients we let go
+                    try:
+                        await client.disconnect()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    self._link_lost("Triki przestal wysylac dane")
                 continue
-            if time.monotonic() - self._last_data_at <= STREAM_LOST_S:
+            if not self._session or time.monotonic() < self._retry_at or not self.awake_now():
                 continue
-            self._client = None  # the disconnect callback ignores clients we let go
+            fresh = self.detector is None
+            if fresh:
+                self.detector = ImpactDetector(self._threshold, stuck=True)
             try:
-                await client.disconnect()
-            except Exception:  # noqa: BLE001
-                pass
-            self._link_lost("Triki przestal wysylac dane")
-
-    async def _reconnect(self) -> None:
-        deadline = time.monotonic() + RECONNECT_WAIT_S
-        while self._session and time.monotonic() < deadline:
-            if self.awake_now():
-                try:
-                    await self._connect_and_stream()
-                    return
-                except Exception as err:  # noqa: BLE001
-                    self.last_error = str(err) or type(err).__name__
-                    _LOGGER.info("%s: reconnect failed: %s", self.name, self.last_error)
-                    return
-            await asyncio.sleep(0.5)
+                await self._connect_and_stream()
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:  # noqa: BLE001 - try again while it advertises
+                self.last_error = f"{str(err) or type(err).__name__}, ponowie za {RETRY_S:.0f} s"
+                self._retry_at = time.monotonic() + RETRY_S
+                if fresh:
+                    self.detector = None
+                _LOGGER.info("%s: %s", self.name, self.last_error)
+                self._on_change()
+                continue
+            if not self._session:  # the session ended meanwhile
+                self._keep = None  # async_close must not cancel this task
+                await self.async_close()
+                return
+            if not fresh:
+                self.reconnects += 1
+            _LOGGER.info("%s: %s", self.name, "joined the session" if fresh else "back in the session")
+            if self._on_link is not None:
+                self._on_link(True, fresh)
 
     # ------------------------------------------------------------------ data
 

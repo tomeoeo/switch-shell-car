@@ -128,7 +128,8 @@ def fast(enable_custom_integrations):
         patch.object(triki_link, "LISTEN_EVERY_S", 0.05),
         patch.object(triki_link, "LISTEN_FLASH_S", 0.01),
         patch.object(triki_link, "WATCH_S", 0.05),
-        patch.object(triki_link, "RECONNECT_WAIT_S", 1.0),
+        patch.object(triki_link, "RETRY_S", 0.2),
+        patch.object(car_mod, "TRIKI_JOIN_HOLD_S", 0.1),
     ):
         yield
 
@@ -290,7 +291,57 @@ async def test_stream_dies_mid_session_reconnects(hass: HomeAssistant, mock_blue
         adverts.fresh()
         await _until(lambda: triki.rx().count(start_command(208)) == 2 and link.state == "streaming")
         assert _state(hass, "sensor", "triki_state").attributes["drops"] == 1
+        assert link.reconnects == 1 and car.triki_in_session
         await car.async_stop_cat()
+    await hass.async_block_till_done()
+    assert triki.rx()[-1] == STOP
+
+
+async def test_out_of_range_drives_on_and_relinks(hass: HomeAssistant, mock_bluetooth) -> None:
+    car_client, triki = FakeClient(), FakeTriki()
+    adverts = Adverts()
+    adverts.fresh()
+    entry = await _setup(hass, car_client, triki, adverts)
+    car = entry.runtime_data
+    link = car.triki
+    car.triki_linger_min = 0
+    car.async_start_cat(30)
+    await _until(lambda: car.triki_in_session)
+    car._reflex.on_tipped(0)  # it had just tipped over when the link went
+    adverts.triki_time = link._last_heard = time.monotonic() - 60  # out of range: nothing heard since
+    triki.is_connected = False
+    link._on_disconnect(triki)
+    assert not car.triki_in_session and link.state == "awake"
+    assert not car._reflex.paused  # it can't see any more: drive on
+    await asyncio.sleep(0.3)
+    assert car.cat_active and triki.rx().count(start_command(208)) == 1  # no adverts, no tries
+    adverts.fresh()  # back in range
+    await _until(lambda: car.triki_in_session and link.state == "streaming")
+    assert triki.rx().count(start_command(208)) == 2
+    await car.async_stop_cat()
+    await hass.async_block_till_done()
+    assert triki.rx()[-1] == STOP
+
+
+async def test_triki_joins_a_session_started_without_it(hass: HomeAssistant, mock_bluetooth) -> None:
+    car_client, triki = FakeClient(), FakeTriki()
+    adverts = Adverts()
+    entry = await _setup(hass, car_client, triki, adverts)
+    car = entry.runtime_data
+    link = car.triki
+    car.triki_linger_min = 0
+    car.async_start_cat(30)  # from HA, the cap asleep: plain cat mode
+    await asyncio.sleep(0.2)
+    assert car.cat_active and not car.triki_in_session and car._reflex is None
+    assert triki.writes == []
+    adverts.fresh()  # pressed: it joins
+    link._poll()
+    await _until(lambda: car.triki_in_session)
+    assert car.cat_active and car._reflex is not None
+    assert link.detector is not None
+    await _until(lambda: link.detector.calibration.done)
+    assert _state(hass, "event", "triki_button").attributes["event_type"] == "wake"
+    await car.async_stop_cat()
     await hass.async_block_till_done()
     assert triki.rx()[-1] == STOP
 

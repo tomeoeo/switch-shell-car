@@ -94,9 +94,10 @@ obudzeniu albo po puszczeniu kapsla (koniec czekania na przycisk) kapsel się og
 drugiego naciśnięcia w tym czasie nie widać. HA łączy się z autem dopiero na sesję (żeby
 Switch mógł nim jeździć w pozostałym czasie), więc po naciśnięciu auto musi być włączone
 i w zasięgu; połączenie trwa 1–3 s.
-Gdy kapsel śpi albo nie odpowiada, tryb kot jeździ jak dawniej, bez wykrywania zderzeń.
-Tryb kot włączony z HA (przycisk, automatyzacja) bierze Triki tylko wtedy, gdy kapsel
-czuwa, czyli był naciśnięty w ciągu ostatnich ~3 min.
+Bez kapsla tryb kot jeździ jak dawniej, bez wykrywania zderzeń, i dołącza go, gdy tylko
+kapsel się ogłosi: po zgubieniu zasięgu (powrót w zasięg) albo gdy sesja ruszyła z HA przy
+śpiącym kapslu (wtedy wystarczy go nacisnąć; auto staje na 1 s, żeby kapsel się
+skalibrował). To naciśnięcie dołącza kapsel, nie kończy sesji.
 
 Przycisk nic nie robi? Sprawdź po kolei:
 
@@ -110,8 +111,9 @@ Przycisk nic nie robi? Sprawdź po kolei:
 3. Wybudzenie jest, a auto nie rusza: zobacz *Stan* auta (auto włączone i w zasięgu?)
    i czy ten kapsel nie jest też w integracji Żabka Triki.
 4. Dioda przestała migać w trakcie sesji: atrybuty **Zerwania połączenia** i **Ostatni
-   błąd** w *Stan* mówią, czy połączenie padło (HA łączy się wtedy ponownie do 3 razy).
-   Częste zerwania to zwykle słabe ogniwo albo zasięg.
+   błąd** w *Stan* mówią, czy połączenie padło. Auto jeździ wtedy dalej bez kapsla, a HA
+   łączy się znowu, gdy tylko kapsel się ogłosi. Częste zerwania to zwykle słabe ogniwo
+   albo zasięg; kapsel poza zasięgiem dłużej niż ~3 min zaśnie i wróci po naciśnięciu.
 Pomiary i projekt: [triki-wyniki.md](research/triki-wyniki.md),
 [triki-integracja.md](research/triki-integracja.md).
 

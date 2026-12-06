@@ -95,9 +95,10 @@ it woke up or was let go (the end of the wait for the button) it keeps advertisi
 second press in that time is not seen. HA connects to the car only for a session (so the
 Switch can drive it the rest of the time), so after a press the car must be on and in
 range; connecting takes 1–3 s. If
-the cap is asleep or doesn't answer, cat mode runs as before, without hit detection.
-Cat mode started from HA (a button, an automation) uses the Triki only while the cap is
-awake, that is, pressed within the last ~3 min.
+the cap is asleep or doesn't answer, cat mode runs as before, without hit detection, and
+takes the cap in as soon as it advertises: back in range after losing it, or pressed when
+the session was started from HA while it slept (the car stops for 1 s so the cap can
+calibrate). That press brings the cap in; it doesn't end the session.
 
 The button does nothing? Check in order:
 
@@ -111,8 +112,9 @@ The button does nothing? Check in order:
 3. Woken up, but the car doesn't move: see the car's *State* (is the car on and in range?)
    and whether the cap is also in the Żabka Triki integration.
 4. The LED stopped blinking mid-session: the **Link drops** and **Last error** attributes
-   of *State* tell whether the link went down (HA then reconnects up to 3 times). Frequent
-   drops usually mean a weak cell or range.
+   of *State* tell whether the link went down. The car drives on without the cap and HA
+   links it again as soon as it advertises. Frequent drops usually mean a weak cell or
+   range; a cap out of range for more than ~3 min falls asleep and comes back with a press.
 Measurements and design: [triki-wyniki.md](research/triki-wyniki.md),
 [triki-integracja.md](research/triki-integracja.md) (Polish).
 
