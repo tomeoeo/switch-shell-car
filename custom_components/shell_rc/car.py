@@ -44,9 +44,17 @@ STATUS_UNREACHABLE = "unreachable"
 STATUS_ERROR = "error"
 
 
-TRIKI_CALIBRATION_S = 0.5
+TRIKI_CALIBRATION_S = 0.5  # the car stands still while the cap measures gravity
 TRIKI_JOIN_HOLD_S = 1.0  # joining a running session: stop so it can calibrate
-CAR_RECONNECT_S = 15.0  # the car dropped out of cat mode: try to get it back this long  # the car stands still while the cap measures gravity
+CAR_RECONNECT_S = 15.0  # the car dropped out of cat mode: try to get it back this long
+
+# Why a cat session ended (attribute of the cat mode switch).
+CAT_END_TIME = "time_up"
+CAT_END_STOPPED = "stopped"  # switched off, Triki press, HA stop
+CAT_END_TRAPPED = "trapped"
+CAT_END_TIPPED = "tipped"
+CAT_END_CAR_LOST = "car_lost"
+CAT_END_ERROR = "error"
 
 
 class CarUnreachable(Exception):
@@ -94,6 +102,8 @@ class ShellRcCar:
         self.rssi: int | None = None
         self.cat_active = False
         self.cat_left_s = 0
+        self.cat_end: str | None = None  # why the last session ended, see CAT_END_*
+        self.cat_ended: datetime | None = None
         self.lights = False
         self.cat_seconds = DEFAULT_CAT_SECONDS
         self.cat_min = DEFAULT_CAT_MIN
@@ -378,6 +388,7 @@ class ShellRcCar:
         client: BleakClient | None = None
         triki_open = False
         triki_used = False  # linked or followed in this session
+        end = CAT_END_STOPPED
         try:
             async with self._session_lock:
                 client = await self._connect()
@@ -428,6 +439,7 @@ class ShellRcCar:
                         if reflex.give_up(now_ms):
                             _LOGGER.info("%s: tipped over for 10 s, ending cat mode", self.name)
                             self.last_error = "auto przewrocone, koniec trybu kot"
+                            end = CAT_END_TIPPED
                             break
                         if reflex.trapped:
                             _LOGGER.info(
@@ -437,6 +449,7 @@ class ShellRcCar:
                                 f"auto uwiezione ({reflex.max_escapes} ucieczek bez skutku), koniec trybu kot"
                             )
                             self._fire("triki_impact", "trapped", {"escapes": reflex.max_escapes})
+                            end = CAT_END_TRAPPED
                             break
                     cmd = steer.apply(cmd, now_ms)
                     if time.monotonic() < self._triki_hold_until:
@@ -444,6 +457,7 @@ class ShellRcCar:
                     self._last_cmd = cmd
                     await self._write(client, cmd)
                     if pilot.done:
+                        end = CAT_END_TIME
                         break
                     left = pilot.remaining_s(now_ms)
                     if left != last_left:
@@ -458,11 +472,15 @@ class ShellRcCar:
             self.status = STATUS_IDLE
             raise
         except Exception as err:  # noqa: BLE001 - report any BLE failure in the status sensor
+            end = CAT_END_CAR_LOST if isinstance(err, CarUnreachable) else CAT_END_ERROR
             self._fail(err)
         finally:
             self._last_cmd = neutral(self.lights)
             if client is not None:
                 await self._disconnect(client)
+            self.cat_end = end
+            self.cat_ended = dt_util.utcnow()
+            _LOGGER.info("%s: cat mode ended (%s)", self.name, end)
             self.cat_active = False
             self.cat_left_s = 0
             self._reflex = None

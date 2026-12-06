@@ -185,8 +185,24 @@ async def test_cat_session(hass: HomeAssistant, mock_bluetooth) -> None:
     # Starts and ends with neutral frames.
     assert plain[0][4:8] == b"\x00\x00\x00\x00"
     assert all(p[4:8] == b"\x00\x00\x00\x00" for p in plain[-3:])
-    assert _state(hass, "switch", "cat_mode").state == "off"
+    cat = _state(hass, "switch", "cat_mode")
+    assert cat.state == "off" and cat.attributes["last_end"] == "stopped" and cat.attributes["last_ended"]
     assert _state(hass, "sensor", "battery").state == "72"
+
+
+async def test_cat_time_up(hass: HomeAssistant, mock_bluetooth) -> None:
+    client = FakeClient()
+    entry = await _setup(hass, client)
+    car = entry.runtime_data
+    car.async_start_cat(1)
+    for _ in range(150):
+        await asyncio.sleep(0.02)
+        if not car.cat_active:
+            break
+    await hass.async_block_till_done()
+    cat = _state(hass, "switch", "cat_mode")
+    assert cat.state == "off" and cat.attributes["last_end"] == "time_up"
+    assert cat.attributes["seconds_left"] == 0
 
 
 async def test_battery_check(hass: HomeAssistant, mock_bluetooth) -> None:
@@ -216,7 +232,8 @@ async def test_unreachable(hass: HomeAssistant, mock_bluetooth) -> None:
     await hass.async_block_till_done()
     assert not car.cat_active
     assert _state(hass, "sensor", "status").state == "unreachable"
-    assert _state(hass, "switch", "cat_mode").state == "off"
+    cat = _state(hass, "switch", "cat_mode")
+    assert cat.state == "off" and cat.attributes["last_end"] == "car_lost"
 
 
 async def _battery_check_until_idle(hass: HomeAssistant, car) -> None:

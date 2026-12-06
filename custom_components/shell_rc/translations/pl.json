@@ -120,7 +120,26 @@
     },
     "switch": {
       "cat_mode": {
-        "name": "Tryb kot"
+        "name": "Tryb kot",
+        "state_attributes": {
+          "seconds_left": {
+            "name": "Pozostało sekund"
+          },
+          "last_end": {
+            "name": "Powód zakończenia",
+            "state": {
+              "time_up": "Minął czas",
+              "stopped": "Zatrzymany",
+              "trapped": "Uwięzione",
+              "tipped": "Przewrócone",
+              "car_lost": "Auto poza zasięgiem",
+              "error": "Błąd"
+            }
+          },
+          "last_ended": {
+            "name": "Zakończony"
+          }
+        }
       },
       "lights": {
         "name": "Światła"

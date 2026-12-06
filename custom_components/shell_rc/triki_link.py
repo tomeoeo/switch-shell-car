@@ -82,6 +82,7 @@ DEFAULT_LINGER_MIN = 2  # listening for the button after a session
 LISTEN_EVERY_S = 4.0  # while listening: a short LED flash this often
 LISTEN_FLASH_S = 0.15
 PRESS_IGNORE_S = 1.0  # the press that ended the session may still be held
+TIDY_S = 20.0  # the session ended with the cap out of reach: look for it at least this long
 
 
 class TrikiUnavailable(Exception):
@@ -371,21 +372,87 @@ class TrikiLink:
         Returns at once; the link is closed when the time is up.
         """
         client = self._client
-        if seconds <= 0 or client is None or not client.is_connected or self.state != STATE_STREAMING:
+        linked = client is not None and client.is_connected and self.state == STATE_STREAMING
+        if not linked and self.drops:
+            # It dropped out mid-session and its LED stays as the blink left it (on, often)
+            # until it sleeps. Link it once more when it is back: LED off, then listen.
+            await self._end_session()
+            self._linger = self.hass.async_create_background_task(
+                self._relink(seconds, on_press), f"shell_rc triki relink {self.address}"
+            )
+            return
+        if seconds <= 0 or not linked:
             await self.async_close()
             return
+        self._enter_listening(on_press)
+        self._linger = self.hass.async_create_background_task(
+            self._listen(seconds), f"shell_rc triki listen {self.address}"
+        )
+
+    def _enter_listening(self, on_press: Callable[[], None]) -> None:
         self._session = False
         if self._blink is not None:
             self._blink.cancel()
             self._blink = None
         self._on_event = None
+        self._on_link = None
         self._on_press = on_press
         self._listen_since = time.monotonic()
         self.state = STATE_LISTENING
         self._on_change()
-        self._linger = self.hass.async_create_background_task(
-            self._listen(seconds), f"shell_rc triki listen {self.address}"
-        )
+
+    async def _end_session(self) -> None:
+        """Session over, nothing linked: stop the blink and the watcher (a half-made link is dropped)."""
+        self._session = False
+        self._on_event = None
+        self._on_link = None
+        if self._blink is not None:
+            self._blink.cancel()
+            self._blink = None
+        keep, self._keep = self._keep, None
+        if keep is not None and not keep.done():
+            keep.cancel()
+            await asyncio.wait((keep,), timeout=STOP_TIMEOUT_S)
+
+    async def _relink(self, seconds: float, on_press: Callable[[], None]) -> None:
+        """Find the cap that dropped out of the session (back in range) and switch its LED off.
+
+        Looks for it for the linger time (at least TIDY_S); then listens for what is left
+        of it, or lets go at once.
+        """
+        start = time.monotonic()
+        give_up = start + max(seconds, TIDY_S)
+        while True:
+            if time.monotonic() >= give_up:
+                self._linger = None
+                _LOGGER.debug("%s: not back after the session, its LED goes off when it sleeps", self.name)
+                return
+            if not self.awake_now():
+                await asyncio.sleep(WATCH_S)
+                continue
+            if self.detector is None:
+                self.detector = ImpactDetector(self._threshold, stuck=True)
+            try:
+                await self._connect_and_stream()
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:  # noqa: BLE001 - try again while it advertises
+                _LOGGER.debug("%s: relink after the session: %s", self.name, err)
+                await asyncio.sleep(min(RETRY_S, max(0.0, give_up - time.monotonic())))
+                continue
+            break
+        _LOGGER.info("%s: back after the session, switching its LED off", self.name)
+        left = start + seconds - time.monotonic()
+        if left <= 0:
+            self._linger = None  # async_close must not cancel this task
+            await self.async_close()
+            return
+        self._enter_listening(on_press)
+        if self._keep is None or self._keep.done():
+            self._keep = self.hass.async_create_background_task(
+                self._keep_loop(), f"shell_rc triki keep {self.address}"
+            )
+        await self._listen(left)
 
     async def _listen(self, seconds: float) -> None:
         """LED off with a short flash every few seconds, then let go."""
@@ -485,7 +552,8 @@ class TrikiLink:
     @callback
     def _link_lost(self, why: str) -> None:
         """Mid-session: cat mode drives on without it until it is back. Listening: let go."""
-        if self._linger is not None:
+        if self._linger is not None and self.state == STATE_LISTENING:
+            # (A relink still connecting fails and tries again on its own.)
             self._linger.cancel()
             self._linger = None
         self._on_press = None

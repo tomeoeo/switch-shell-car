@@ -26,7 +26,7 @@ jest po danych producenta w ogłoszeniu Bluetooth (firma `0x5254`, dane `00 3c`)
 
 | encja | co robi |
 |---|---|
-| **Tryb kot** (przełącznik) | łączy się, jeździ losowo, po czasie sam się wyłącza i rozłącza |
+| **Tryb kot** (przełącznik) | łączy się, jeździ losowo, po czasie sam się wyłącza i rozłącza; atrybuty: pozostałe sekundy, **Powód zakończenia** (minął czas, zatrzymany, uwięzione, przewrócone, auto poza zasięgiem, błąd) i kiedy |
 | Czas trybu kot, prędkość min / max | suwaki: domyślnie 120 s i 20–60% (pamiętane po restarcie) |
 | **Stop** (przycisk) | natychmiast kończy tryb kot |
 | **Bateria** (%) | ostatni odczyt (pamiętany po restarcie) |
@@ -115,13 +115,18 @@ Przycisk nic nie robi? Sprawdź po kolei:
 3. Wybudzenie jest, a auto nie rusza: zobacz *Stan* auta (auto włączone i w zasięgu?)
    i czy ten kapsel nie jest też w integracji Żabka Triki.
 4. Dioda świeci ciągle albo przestała migać w trakcie sesji: połączenie z kapslem padło
-   (zapalona zostaje zapalona, aż kapsel zaśnie, ~3 min). Atrybuty **Zerwania połączenia** i **Ostatni
-   błąd** w *Stan* mówią, czy połączenie padło. Auto jeździ wtedy dalej bez kapsla, a HA
-   łączy się znowu, gdy tylko kapsel się ogłosi. Częste zerwania to zwykle słabe ogniwo
-   albo zasięg; kapsel poza zasięgiem dłużej niż ~3 min zaśnie i wróci po naciśnięciu.
-   Jeśli auto też stoi, to ono również straciło połączenie: zobacz *Stan* auta
-   (`link_drops`, ostatni błąd). Jeżdżą razem, więc daleki pokój zwykle zabiera oba;
-   pomaga proxy Bluetooth w tym pokoju.
+   (zapalona zostaje zapalona, aż HA znowu połączy kapsel albo ten zaśnie, ~3 min).
+   Atrybuty **Zerwania połączenia** i **Ostatni błąd** w *Stan* mówią, czy połączenie
+   padło. Auto jeździ wtedy dalej bez kapsla, a HA łączy się znowu, gdy tylko kapsel się
+   ogłosi; jeśli sesja w międzyczasie się skończyła, HA i tak połączy kapsel, gdy wróci w
+   zasięg (w czasie czekania na przycisk, co najmniej 20 s), i zgasi diodę. Częste
+   zerwania to zwykle słabe ogniwo albo zasięg; kapsel poza zasięgiem dłużej niż ~3 min
+   zaśnie i wróci po naciśnięciu.
+5. Auto stoi, a dioda nie miga: czy tryb kot jeszcze trwa? Przełącznik **Tryb kot** sam
+   się wyłącza na końcu, a jego atrybut **Powód zakończenia** mówi dlaczego (minął czas,
+   zatrzymany, uwięzione, przewrócone, auto poza zasięgiem). Auto poza zasięgiem: zobacz
+   *Stan* auta (`link_drops`, ostatni błąd). Auto i kapsel jeżdżą razem, więc daleki pokój
+   zwykle zabiera oba; pomaga proxy Bluetooth w tym pokoju.
 Pomiary i projekt: [triki-wyniki.md](research/triki-wyniki.md),
 [triki-integracja.md](research/triki-integracja.md).
 

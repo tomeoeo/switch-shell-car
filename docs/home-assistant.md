@@ -27,7 +27,7 @@ Then switch the car on: HA discovers it by itself (Settings → Devices & servic
 
 | entity | what it does |
 |---|---|
-| **Cat mode** (switch) | connects, drives randomly, turns itself off and disconnects when the time is up |
+| **Cat mode** (switch) | connects, drives randomly, turns itself off and disconnects when the time is up; attributes: seconds left, **End reason** (time up, stopped, trapped, tipped over, car out of range, error) and when |
 | Cat mode duration, minimum / maximum speed | sliders: 120 s and 20–60% by default (kept across restarts) |
 | **Stop** (button) | ends cat mode immediately |
 | **Battery** (%) | last reading (kept across restarts) |
@@ -116,13 +116,17 @@ The button does nothing? Check in order:
 3. Woken up, but the car doesn't move: see the car's *State* (is the car on and in range?)
    and whether the cap is also in the Żabka Triki integration.
 4. The LED stays lit or stopped blinking mid-session: the link to the cap went down (a lit
-   LED stays lit until the cap sleeps, ~3 min). The **Link drops** and **Last error** attributes
-   of *State* tell whether the link went down. The car drives on without the cap and HA
-   links it again as soon as it advertises. Frequent drops usually mean a weak cell or
-   range; a cap out of range for more than ~3 min falls asleep and comes back with a press.
-   If the car stands too, it lost its link as well: see the car's *Status* (`link_drops`,
-   last error). Both ride together, so a far room usually takes both; a Bluetooth proxy
-   there helps.
+   LED stays lit until HA links the cap again or it sleeps, ~3 min). The **Link drops** and
+   **Last error** attributes of *State* tell whether the link went down. The car drives on
+   without the cap and HA links it again as soon as it advertises; if the session ended
+   meanwhile, HA still links it once it is back in range (during the wait for the button,
+   at least 20 s) to switch the LED off. Frequent drops usually mean a weak cell or range;
+   a cap out of range for more than ~3 min falls asleep and comes back with a press.
+5. The car stands and the LED doesn't blink: is cat mode still on? The **Cat mode**
+   switch turns itself off at the end, and its **End reason** attribute says why (time up,
+   stopped, trapped, tipped over, car out of range). Car out of range: see the car's
+   *Status* (`link_drops`, last error). Car and cap ride together, so a far room usually
+   takes both; a Bluetooth proxy there helps.
 Measurements and design: [triki-wyniki.md](research/triki-wyniki.md),
 [triki-integracja.md](research/triki-integracja.md) (Polish).
 

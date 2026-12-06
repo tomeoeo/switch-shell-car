@@ -28,6 +28,11 @@ Home Assistant only; the Switch app is unchanged (still 1.1.0).
   a stream that stopped) and takes it back whenever it advertises, for the whole session.
   A session started from HA while the cap slept takes it in when it is pressed. The LED no
   longer stops blinking for good after a few failed writes; the state counts link drops.
+- A session that ends while the cap is out of reach no longer leaves its LED lit: HA links
+  it once more when it is back (during the wait for the button, at least 20 s) and
+  switches the LED off.
+- The cat mode switch tells why the last session ended (time up, stopped, trapped, tipped
+  over, car out of range, error) and when.
 
 ### Polski
 - Opcjonalny kapsel Żabka Triki na aucie ([opis](docs/home-assistant.pl.md#triki-na-aucie-opcjonalnie)):
@@ -53,6 +58,11 @@ Home Assistant only; the Switch app is unchanged (still 1.1.0).
   ustały strumień) i bierze go z powrotem, gdy tylko się ogłosi, przez całą sesję. Sesja
   włączona z HA przy śpiącym kapslu dołącza go po naciśnięciu. Dioda nie przestaje już migać
   na dobre po kilku nieudanych zapisach; stan liczy zerwania połączenia.
+- Sesja, która kończy się, gdy kapsel jest poza zasięgiem, nie zostawia już zapalonej
+  diody: HA łączy go jeszcze raz, gdy wróci (w czasie czekania na przycisk, co najmniej
+  20 s), i gasi diodę.
+- Przełącznik trybu kot mówi, dlaczego ostatnia sesja się skończyła (minął czas,
+  zatrzymany, uwięzione, przewrócone, auto poza zasięgiem, błąd) i kiedy.
 
 ## 1.1.1 — 2026-11-25
 

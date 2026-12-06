@@ -120,7 +120,26 @@
     },
     "switch": {
       "cat_mode": {
-        "name": "Cat mode"
+        "name": "Cat mode",
+        "state_attributes": {
+          "seconds_left": {
+            "name": "Seconds left"
+          },
+          "last_end": {
+            "name": "End reason",
+            "state": {
+              "time_up": "Time up",
+              "stopped": "Stopped",
+              "trapped": "Trapped",
+              "tipped": "Tipped over",
+              "car_lost": "Car out of range",
+              "error": "Error"
+            }
+          },
+          "last_ended": {
+            "name": "Ended"
+          }
+        }
       },
       "lights": {
         "name": "Lights"

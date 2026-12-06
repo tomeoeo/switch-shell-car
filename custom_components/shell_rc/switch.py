@@ -36,8 +36,13 @@ class CatModeSwitch(ShellRcEntity, SwitchEntity):
         return self.car.cat_active
 
     @property
-    def extra_state_attributes(self) -> dict[str, int]:
-        return {"seconds_left": self.car.cat_left_s}
+    def extra_state_attributes(self) -> dict[str, Any]:
+        car = self.car
+        return {
+            "seconds_left": car.cat_left_s,
+            "last_end": car.cat_end,
+            "last_ended": car.cat_ended.isoformat() if car.cat_ended else None,
+        }
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         self.car.async_start_cat()
