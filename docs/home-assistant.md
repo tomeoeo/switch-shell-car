@@ -127,6 +127,17 @@ The button does nothing? Check in order:
    stopped, trapped, tipped over, car out of range). Car out of range: see the car's
    *Status* (`link_drops`, last error). Car and cap ride together, so a far room usually
    takes both; a Bluetooth proxy there helps.
+6. Still unclear: *Settings → Devices & services → Shell RC → ⋮ → Download diagnostics*.
+   The file holds the state of the car and the cap, which adapter or proxy hears them
+   (signal, how long ago) and the last 150 events (connects, drops, errors, session start
+   and end) with times. It has the Bluetooth addresses of the car, the cap and your
+   adapters, nothing else from your network.
+
+One Bluetooth adapter only (in the diagnostics: one scanner; in the log: "1 scanner(s)
+registered")? It scans, drives the car and takes the cap's stream at once, and a car
+connect next to a cap connect fails ("Not connected", incomplete services, "No backend
+with an available connection slot"). The car goes first (the cap waits until the car is
+connected), but an ESPHome Bluetooth proxy (an ESP32) near where the car plays helps most.
 Measurements and design: [triki-wyniki.md](research/triki-wyniki.md),
 [triki-integracja.md](research/triki-integracja.md) (Polish).
 

@@ -32,6 +32,7 @@ from .const import (
 )
 from .protocol import BATTERY_UUID, CONTROL_UUID, Autopilot, Codec, DriveCmd, SteerAssist, neutral
 from .triki import DEFAULT_MAX_ESCAPES, DEFAULT_THRESHOLD_G, Reflex, TrikiEvent
+from .journal import Journal
 from .triki_link import DEFAULT_LINGER_MIN, TrikiLink
 
 _LOGGER = logging.getLogger(__name__)
@@ -109,9 +110,21 @@ class ShellRcCar:
         self.cat_min = DEFAULT_CAT_MIN
         self.cat_max = DEFAULT_CAT_MAX
 
+        self.journal = Journal()  # recent history for the diagnostics download
+        self._car_connecting = False
+
         # Triki cap on the car (optional): wake-up button, impacts, escapes.
         self.triki: TrikiLink | None = (
-            TrikiLink(hass, triki_address, self._changed, self._on_triki_wake) if triki_address else None
+            TrikiLink(
+                hass,
+                triki_address,
+                self._changed,
+                self._on_triki_wake,
+                journal=self.journal,
+                car_busy=lambda: self._car_connecting,
+            )
+            if triki_address
+            else None
         )
         self.triki_button_cat = True
         self.triki_react = True
@@ -254,11 +267,33 @@ class ShellRcCar:
     # BLE helpers
 
     async def _connect(self) -> BleakClient:
+        if self.triki is not None:
+            self.triki.give_way()  # one radio: the car goes first
         device = bluetooth.async_ble_device_from_address(self.hass, self.address, connectable=True)
         if device is None:
+            self._note("not visible: " + self._heard())
             raise CarUnreachable("auto nie jest widoczne (wylaczone albo poza zasiegiem)")
         self.status = STATUS_CONNECTING
         self._changed()
+        self._note("connecting: " + self._heard())
+        self._car_connecting = True
+        try:
+            client = await self._connect_device(device)
+        finally:
+            self._car_connecting = False
+        self._note("connected")
+        return client
+
+    def _heard(self) -> str:
+        info = bluetooth.async_last_service_info(self.hass, self.address, connectable=False)
+        if info is None:
+            return "never heard"
+        return f"heard {time.monotonic() - info.time:.0f} s ago via {info.source}, rssi {info.rssi}"
+
+    def _note(self, what: str) -> None:
+        self.journal.note("car", what)
+
+    async def _connect_device(self, device) -> BleakClient:
         # Two tries: when service discovery comes back incomplete (the module
         # was still busy, or the link dropped mid-discovery), that incomplete
         # list gets cached and every later connection fails with
@@ -290,7 +325,7 @@ class ShellRcCar:
             except BaseException:  # cancelled while setting up
                 await self._abandon(client, clear_cache=False)
                 raise
-            _LOGGER.debug("%s: incomplete GATT services (try %s), clearing the cache", self.name, attempt)
+            self._note(f"incomplete GATT services (try {attempt}), clearing the cache")
             await self._abandon(client, clear_cache=True)
         raise CarUnreachable("auto nie pokazalo charakterystyk BLE (cache uslug wyczyszczony)")
 
@@ -310,6 +345,7 @@ class ShellRcCar:
 
     @callback
     def _on_disconnect(self, _client: BleakClient) -> None:
+        self._note("link down")
         self.connected = False
         self._changed()
 
@@ -346,6 +382,7 @@ class ShellRcCar:
         else:
             self.status = STATUS_ERROR
         self.last_error = str(err) or type(err).__name__
+        self._note(f"failed: {type(err).__name__}: {err}")
         _LOGGER.warning("%s: %s", self.name, self.last_error)
 
     # ------------------------------------------------------------------
@@ -354,9 +391,12 @@ class ShellRcCar:
     @callback
     def async_start_cat(self, seconds: int | None = None) -> None:
         if self.cat_active:
+            self._note("cat mode start: already on")
             return
+        self._note("cat mode start")
         if self._task is not None and not self._task.done():
             # A battery check is running: cancel it, the cat session also reads the battery.
+            self._note("cancelling the running task (battery check or session wind-down)")
             self._task.cancel()
         self._stop_cat.clear()
         self.cat_active = True
@@ -480,6 +520,7 @@ class ShellRcCar:
                 await self._disconnect(client)
             self.cat_end = end
             self.cat_ended = dt_util.utcnow()
+            self._note(f"cat mode ended: {end}")
             _LOGGER.info("%s: cat mode ended (%s)", self.name, end)
             self.cat_active = False
             self.cat_left_s = 0
@@ -500,6 +541,7 @@ class ShellRcCar:
         self.link_drops += 1
         self._last_cmd = neutral(self.lights)  # it stands: the Triki must not take it for stuck
         self.last_error = "polaczenie z autem zerwane, lacze ponownie"
+        self._note(f"link lost during cat mode ({self.link_drops}x), reconnecting")
         _LOGGER.info("%s: link lost during cat mode, reconnecting", self.name)
         self._changed()
         try:
@@ -510,11 +552,12 @@ class ShellRcCar:
         while not self._stop_cat.is_set():
             left = deadline - time.monotonic()
             if left <= 0:
+                self._note("not back in time: " + self._heard())
                 raise CarUnreachable("polaczenie z autem zerwane w trakcie trybu kot (poza zasiegiem?)")
             try:
                 client = await asyncio.wait_for(self._connect(), left)
             except Exception as err:  # noqa: BLE001 - any BLE failure: try again until the deadline
-                _LOGGER.debug("%s: reconnect: %s", self.name, err)
+                self._note(f"reconnect failed: {type(err).__name__}: {err}")
                 await asyncio.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
                 continue
             self.status = STATUS_CAT
@@ -538,6 +581,7 @@ class ShellRcCar:
             raise
         except Exception as err:  # noqa: BLE001 - cat mode goes on without impact detection
             self.triki.last_error = str(err) or type(err).__name__
+            self._note(f"cat mode without Triki: {self.triki.last_error}")
             _LOGGER.info("%s: cat mode without Triki: %s", self.name, self.triki.last_error)
             self._changed()
             return False
@@ -627,6 +671,7 @@ class ShellRcCar:
         client: BleakClient | None = None
         try:
             async with self._session_lock:
+                self._note("battery check")
                 client = await self._connect()
                 self.status = STATUS_BATTERY
                 self._changed()

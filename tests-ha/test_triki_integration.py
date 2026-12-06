@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -14,7 +15,7 @@ from homeassistant.helpers import entity_registry as er
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.shell_rc import car as car_mod, triki_link
+from custom_components.shell_rc import car as car_mod, diagnostics, triki_link
 from custom_components.shell_rc.const import CONF_ADDRESS, CONF_TRIKI, DOMAIN
 from custom_components.shell_rc.protocol import Codec
 from custom_components.shell_rc.triki import (
@@ -119,7 +120,9 @@ class Adverts:
 
     def last_service_info(self, hass, address, connectable=True):
         if address == TRIKI and self.triki_time is not None:
-            return SimpleNamespace(time=self.triki_time, rssi=-60, name="Triki 1234567890")
+            return SimpleNamespace(
+                time=self.triki_time, rssi=-60, name="Triki 1234567890", source="hci0", connectable=True
+            )
         return None
 
     def fresh(self) -> None:
@@ -607,3 +610,55 @@ async def test_triki_device_linked_to_car(hass: HomeAssistant, mock_bluetooth) -
     triki_dev = registry.async_get_device(identifiers={(DOMAIN, TRIKI)})
     assert triki_dev.via_device_id == car_dev.id
     assert triki_dev.model == "Triki"
+
+
+async def test_car_goes_first(hass: HomeAssistant, mock_bluetooth) -> None:
+    """One adapter: a relink after the session yields to the car, the session waits for the car."""
+    car_client, triki = FakeClient(), FakeTriki()
+    adverts = Adverts()
+    adverts.fresh()
+    entry = await _setup(hass, car_client, triki, adverts)
+    car = entry.runtime_data
+    link = car.triki
+    car.triki_linger_min = 1
+    car.async_start_cat(30)
+    await _until(lambda: car.triki_in_session and LED_ON in triki.led())
+    _gone(link, triki, adverts)
+    await car.async_stop_cat()
+    await hass.async_block_till_done()
+    assert link._linger is not None  # looking for it
+    car.async_check_battery()  # the car connects: the relink stops
+    await _until(lambda: link._linger is None)
+    await _until(lambda: car._task.done())
+    assert any("relink dropped" in line for line in car.journal.items())
+
+    # Mid-session the cap comes back while the car is connecting: it waits.
+    car.async_start_cat(30)
+    await _until(lambda: car.status == "cat")
+    car._car_connecting = True
+    adverts.fresh()
+    await asyncio.sleep(0.3)
+    assert link.state == "awake" and not car.triki_in_session
+    car._car_connecting = False
+    await _until(lambda: car.triki_in_session)
+    await car.async_stop_cat()
+    await hass.async_block_till_done()
+
+
+async def test_diagnostics(hass: HomeAssistant, mock_bluetooth) -> None:
+    car_client, triki = FakeClient(), FakeTriki()
+    adverts = Adverts()
+    adverts.fresh()
+    entry = await _setup(hass, car_client, triki, adverts)
+    car = entry.runtime_data
+    car.triki_linger_min = 0
+    car.async_start_cat(30)
+    await _until(lambda: car.triki_in_session)
+    await car.async_stop_cat()
+    await hass.async_block_till_done()
+    data = await diagnostics.async_get_config_entry_diagnostics(hass, entry)
+    json.dumps(data)  # it must serialise
+    assert data["car"]["cat_end"] == "stopped" and data["triki"]["heard"]["source"] == "hci0"
+    history = "\n".join(data["history"])
+    for line in ("car: cat mode start", "car: connected", "triki: streaming", "car: cat mode ended: stopped"):
+        assert line in history, history

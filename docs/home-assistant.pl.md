@@ -127,6 +127,16 @@ Przycisk nic nie robi? Sprawdź po kolei:
    zatrzymany, uwięzione, przewrócone, auto poza zasięgiem). Auto poza zasięgiem: zobacz
    *Stan* auta (`link_drops`, ostatni błąd). Auto i kapsel jeżdżą razem, więc daleki pokój
    zwykle zabiera oba; pomaga proxy Bluetooth w tym pokoju.
+6. Dalej niejasne: *Ustawienia → Urządzenia i usługi → Shell RC → ⋮ → Pobierz diagnostykę*.
+   Plik ma stan auta i kapsla, który adapter albo proxy je słyszy (sygnał, jak dawno) i 150
+   ostatnich zdarzeń (połączenia, zerwania, błędy, start i koniec sesji) z godzinami. Są w
+   nim adresy Bluetooth auta, kapsla i twoich adapterów, nic więcej z twojej sieci.
+
+Tylko jeden adapter Bluetooth (w diagnostyce: jeden skaner; w logu: „1 scanner(s)
+registered”)? Naraz skanuje, steruje autem i odbiera strumień kapsla, a łączenie auta obok
+łączenia kapsla się nie udaje („Not connected”, niepełna lista usług, „No backend with an
+available connection slot”). Auto ma pierwszeństwo (kapsel czeka, aż auto się połączy),
+ale najbardziej pomaga proxy Bluetooth ESPHome (ESP32) blisko miejsca, gdzie auto jeździ.
 Pomiary i projekt: [triki-wyniki.md](research/triki-wyniki.md),
 [triki-integracja.md](research/triki-integracja.md).
 

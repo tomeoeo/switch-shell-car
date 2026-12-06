@@ -33,6 +33,11 @@ Home Assistant only; the Switch app is unchanged (still 1.1.0).
   switches the LED off.
 - The cat mode switch tells why the last session ended (time up, stopped, trapped, tipped
   over, car out of range, error) and when.
+- One adapter for both: the car goes first. A cap relink after the session stops when the
+  car connects, and the cap doesn't connect while the car is connecting (that made car
+  connects fail with "Not connected" or incomplete services).
+- Diagnostics download: state, which adapter or proxy hears the car and the cap, and the
+  last 150 events with times.
 
 ### Polski
 - Opcjonalny kapsel Żabka Triki na aucie ([opis](docs/home-assistant.pl.md#triki-na-aucie-opcjonalnie)):
@@ -63,6 +68,11 @@ Home Assistant only; the Switch app is unchanged (still 1.1.0).
   20 s), i gasi diodę.
 - Przełącznik trybu kot mówi, dlaczego ostatnia sesja się skończyła (minął czas,
   zatrzymany, uwięzione, przewrócone, auto poza zasięgiem, błąd) i kiedy.
+- Jeden adapter dla obu: auto ma pierwszeństwo. Łączenie kapsla po sesji przerywa się, gdy
+  łączy się auto, a kapsel nie łączy się, póki łączy się auto (przez to łączenie auta
+  kończyło się „Not connected” albo niepełną listą usług).
+- Pobieranie diagnostyki: stan, który adapter albo proxy słyszy auto i kapsel, oraz 150
+  ostatnich zdarzeń z godzinami.
 
 ## 1.1.1 — 2026-11-25
 

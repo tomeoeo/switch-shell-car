@@ -35,6 +35,7 @@ from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.util import dt as dt_util
 
+from .journal import Journal
 from .triki import (
     BATTERY_LEVEL_UUID,
     CTRL_UUID,
@@ -104,8 +105,12 @@ class TrikiLink:
         address: str,
         on_change: Callable[[], None],
         on_wake: Callable[[], None],
+        journal: Journal | None = None,
+        car_busy: Callable[[], bool] = lambda: False,
     ) -> None:
         self.hass = hass
+        self.journal = journal or Journal()
+        self._car_busy = car_busy  # the car is connecting: one radio, the car goes first
         self.address = address
         self.name = "Triki"
         self._on_change = on_change
@@ -235,12 +240,30 @@ class TrikiLink:
             _LOGGER.debug("%s: %s -> %s (advert age %.1f s)", self.name, before, self.state, age)
             self._on_change()
         if woke:
+            self._note(f"woken up (button), rssi {self.rssi}")
             _LOGGER.info("%s: woken up (button), rssi %s", self.name, self.rssi)
             self._on_wake()
 
     def awake_now(self) -> bool:
         self._refresh()
         return self.state == STATE_AWAKE and self._age() <= FRESH_S
+
+    def _note(self, what: str) -> None:
+        self.journal.note("triki", what)
+
+    @callback
+    def give_way(self) -> None:
+        """The car is about to connect: drop a post-session relink still looking for the cap.
+
+        It is only there to switch the LED off; a car connect running next to a cap
+        connect on the one adapter fails (incomplete services, "Not connected"). A
+        listening link stays: the session takes it over.
+        """
+        task = self._linger
+        if task is not None and self.state != STATE_LISTENING:
+            self._note("relink dropped, the car connects")
+            task.cancel()
+            self._linger = None
 
     # ------------------------------------------------------------------ session
 
@@ -317,6 +340,7 @@ class TrikiLink:
             raise TrikiUnavailable("Triki niewidoczny")
         self.state = STATE_CONNECTED
         self._on_change()
+        self._note("connecting")
         try:
             client = await establish_connection(
                 BleakClientWithServiceCache,
@@ -325,7 +349,8 @@ class TrikiLink:
                 disconnected_callback=self._on_disconnect,
                 max_attempts=2,
             )
-        except BaseException:
+        except BaseException as err:
+            self._note(f"connect failed: {type(err).__name__}: {err}")
             self._set_awake()
             raise
         self._client = client
@@ -358,12 +383,14 @@ class TrikiLink:
                 await asyncio.wait_for(self._first_frame.wait(), STREAM_WATCHDOG_S)
             except TimeoutError as err:
                 raise TrikiUnavailable("Triki nie wysyla danych") from err
-        except BaseException:
+        except BaseException as err:
+            self._note(f"stream setup failed: {type(err).__name__}: {err}")
             await self._drop(client)
             raise
         self._last_data_at = time.monotonic()
         self.state = STATE_STREAMING
         self._on_change()
+        self._note("streaming")
 
     async def async_linger(self, seconds: float, on_press: Callable[[], None]) -> None:
         """After a session: keep the link a while, so a press starts the next one at once.
@@ -376,6 +403,7 @@ class TrikiLink:
         if not linked and self.drops:
             # It dropped out mid-session and its LED stays as the blink left it (on, often)
             # until it sleeps. Link it once more when it is back: LED off, then listen.
+            self._note("session over while not linked: relink to switch the LED off")
             await self._end_session()
             self._linger = self.hass.async_create_background_task(
                 self._relink(seconds, on_press), f"shell_rc triki relink {self.address}"
@@ -384,6 +412,7 @@ class TrikiLink:
         if seconds <= 0 or not linked:
             await self.async_close()
             return
+        self._note(f"listening for the button {seconds:.0f} s")
         self._enter_listening(on_press)
         self._linger = self.hass.async_create_background_task(
             self._listen(seconds), f"shell_rc triki listen {self.address}"
@@ -425,9 +454,9 @@ class TrikiLink:
         while True:
             if time.monotonic() >= give_up:
                 self._linger = None
-                _LOGGER.debug("%s: not back after the session, its LED goes off when it sleeps", self.name)
+                self._note("relink: not back, its LED goes off when it sleeps")
                 return
-            if not self.awake_now():
+            if self._car_busy() or not self.awake_now():
                 await asyncio.sleep(WATCH_S)
                 continue
             if self.detector is None:
@@ -436,12 +465,11 @@ class TrikiLink:
                 await self._connect_and_stream()
             except asyncio.CancelledError:
                 raise
-            except Exception as err:  # noqa: BLE001 - try again while it advertises
-                _LOGGER.debug("%s: relink after the session: %s", self.name, err)
+            except Exception:  # noqa: BLE001 - try again while it advertises (noted)
                 await asyncio.sleep(min(RETRY_S, max(0.0, give_up - time.monotonic())))
                 continue
             break
-        _LOGGER.info("%s: back after the session, switching its LED off", self.name)
+        self._note("relink: back, LED off")
         left = start + seconds - time.monotonic()
         if left <= 0:
             self._linger = None  # async_close must not cancel this task
@@ -466,7 +494,7 @@ class TrikiLink:
                 await self._led(LED_OFF)
         self._linger = None
         if self.state == STATE_LISTENING:
-            _LOGGER.debug("%s: no press, letting go", self.name)
+            self._note("listening: no press, letting go")
             await self.async_close()
 
     async def _led(self, value: bytes) -> None:
@@ -499,6 +527,7 @@ class TrikiLink:
         client = self._client
         if client is None:
             return
+        self._note("closing: LED off, STOP")
         try:
             if client.is_connected:
                 try:
@@ -557,6 +586,7 @@ class TrikiLink:
             self._linger.cancel()
             self._linger = None
         self._on_press = None
+        self._note(f"link lost ({why}){' in session' if self._session else ''}")
         self._set_awake()
         if not self._session:
             return
@@ -588,7 +618,9 @@ class TrikiLink:
                         pass
                     self._link_lost("Triki przestal wysylac dane")
                 continue
-            if not self._session or time.monotonic() < self._retry_at or not self.awake_now():
+            if not self._session or time.monotonic() < self._retry_at:
+                continue
+            if self._car_busy() or not self.awake_now():
                 continue
             fresh = self.detector is None
             if fresh:
@@ -646,6 +678,7 @@ class TrikiLink:
             and now - self._listen_since >= PRESS_IGNORE_S
             and any(ev.kind == "button" for ev in events)
         ):
+            self._note("pressed while listening")
             self.hass.loop.call_soon_threadsafe(on_press)
 
     def _on_battery(self, _sender, data: bytearray) -> None:
